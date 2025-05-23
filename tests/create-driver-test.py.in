@@ -63,13 +63,6 @@ if os.geteuid() != 0:
     print(f'{sys.argv[0]} is expected to be run as root')
     sys.exit(1)
 
-# Check that tshark is available
-
-tshark = shutil.which('tshark')
-if not tshark:
-    print("The 'tshark' WireShark command-line tool must be installed to capture USB traffic")
-    sys.exit(1)
-
 # Find the fingerprint reader
 ctx = FPrint.Context()
 ctx.enumerate()
@@ -95,6 +88,12 @@ else:
     device = f'/dev/bus/usb/{bus_num:03d}/{device_num:03d}'
 
     print(f'### Detected USB device {device}')
+
+    # Check that tshark is available
+    tshark = shutil.which('tshark')
+    if not tshark:
+        print("The 'tshark' WireShark command-line tool must be installed to capture USB traffic")
+        sys.exit(1)
 
 # Make directory
 
