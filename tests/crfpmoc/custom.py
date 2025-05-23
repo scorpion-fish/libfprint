@@ -3,6 +3,7 @@
 import traceback
 import sys
 import gi
+import os
 
 gi.require_version('FPrint', '2.0')
 from gi.repository import FPrint, GLib
@@ -61,6 +62,7 @@ assert d.get_finger_status() == FPrint.FingerStatusFlags.NONE
 verify_res, verify_print = d.verify_sync(p)
 assert d.get_finger_status() == FPrint.FingerStatusFlags.NONE
 print("verify done")
+
 print(verify_res, verify_print)
 assert verify_res == True
 

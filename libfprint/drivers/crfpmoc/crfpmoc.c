@@ -34,6 +34,7 @@ struct _FpiDeviceCrfpMoc
   FpiSsm       *task_ssm;
   GCancellable *interrupt_cancellable;
   int           fd;
+  int           emul_fd;
 };
 
 G_DEFINE_TYPE (FpiDeviceCrfpMoc, fpi_device_crfpmoc, FP_TYPE_DEVICE)
@@ -224,6 +225,45 @@ crfpmoc_get_print_data (FpPrint *print, guint8 **template,
     }
 }
 
+static void
+crfpmoc_umockdev_record (FpiDeviceCrfpMoc *self, int res,
+                         int cmd, void *arg)
+{
+  gchar *buffer;
+  gsize size, bufsiz, len;
+  struct crfpmoc_cros_ec_command_v2 *s_cmd =
+    (struct crfpmoc_cros_ec_command_v2 *) arg;
+  guchar *ptr = (guchar *) arg;
+
+  if (self->emul_fd == -1)
+    return;
+
+  switch (cmd)
+    {
+    case CRFPMOC_CROS_EC_DEV_IOCXCMD_V2:
+      size = (sizeof (*s_cmd) + s_cmd->insize);
+      bufsiz = size * 2 + 48;
+      buffer = g_malloc (bufsiz);
+      len = snprintf (buffer, bufsiz, "CROS_EC_DEV_IOCXCMD_V2 %u ",
+                      s_cmd->insize);
+      g_assert (len < 48);
+      while (size > 0)
+        {
+          len += snprintf (&buffer[len], bufsiz - len, "%02X", *ptr++);
+          size--;
+        }
+      g_assert (len < bufsiz);
+      buffer[len++] = '\n';
+      if (write (self->emul_fd, buffer, len) != len)
+        fp_dbg ("emulation trace write failed");
+      g_free (buffer);
+      break;
+
+    default:
+      break;
+    }
+}
+
 static int
 crfpmoc_ec_command (FpiDeviceCrfpMoc *self, int command,
                     int version, const void *outdata,
@@ -249,6 +289,8 @@ crfpmoc_ec_command (FpiDeviceCrfpMoc *self, int command,
     memcpy (s_cmd->data, outdata, outsize);
 
   r = ioctl (self->fd, CRFPMOC_CROS_EC_DEV_IOCXCMD_V2, s_cmd);
+  crfpmoc_umockdev_record (self, r, CRFPMOC_CROS_EC_DEV_IOCXCMD_V2, s_cmd);
+
   if (r < 0)
     {
       fp_warn ("ioctl %d, errno %d (%s), EC result %d (%s)", r, errno,
@@ -260,8 +302,8 @@ crfpmoc_ec_command (FpiDeviceCrfpMoc *self, int command,
         memcpy (indata, s_cmd->data, MIN (r, insize));
       if (s_cmd->result != EC_RES_SUCCESS)
         {
-          fp_warn ("EC result %d (%s)", s_cmd->result,
-                   crfpmoc_strresult (s_cmd->result));
+          fp_dbg ("EC result %d (%s)", s_cmd->result,
+                  crfpmoc_strresult (s_cmd->result));
           r = -CRFPMOC_EECRESULT - s_cmd->result;
         }
     }
@@ -831,6 +873,13 @@ crfpmoc_open (FpDevice *device)
 
   self->fd = fd;
 
+  /* For testing we need to create the umockdev trace file ourselves
+   * since there is no record support. There is playback support.
+   */
+  self->emul_fd = -1;
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    self->emul_fd = creat ("/tmp/crfpmoc.ioctl", 0777);
+
   fpi_device_open_complete (device, NULL);
 }
 
@@ -892,6 +941,11 @@ crfpmoc_close (FpDevice *device)
     {
       close (self->fd);
       self->fd = -1;
+    }
+  if (self->emul_fd >= 0)
+    {
+      close (self->emul_fd);
+      self->emul_fd = -1;
     }
   fpi_device_close_complete (device, NULL);
 }
@@ -1478,7 +1532,6 @@ crfpmoc_clear_storage (FpDevice *device)
 static void
 fpi_device_crfpmoc_init (FpiDeviceCrfpMoc *self)
 {
-  G_DEBUG_HERE ();
   self->fd = -1;
 }
 

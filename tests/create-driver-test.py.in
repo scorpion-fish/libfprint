@@ -139,11 +139,12 @@ if os.path.exists(os.path.join(test_dir, "custom.py")):
         capture_file = "custom.ioctl"
         cmd = ['umockdev-record', '--ioctl', f'{misc_device}={os.path.join(test_dir, capture_file)}'] + cmd
 
+print(f'cmd={cmd}')
 with subprocess.Popen(cmd) as capture_process:
     capture_process.wait()
     if capture_process.returncode != 0:
         print('Failed to capture fingerprint')
-        if usb_device:
+        if not misc_device:
             os.killpg(capture_pid, signal.SIGKILL)
         sys.exit(1)
 
