@@ -126,7 +126,7 @@ struct crfpmoc_ec_params_fp_template
 } __attribute__((packed));
 
 #define CRFPMOC_EC_CMD_GET_PROTOCOL_INFO 0x000B
-struct crfpmoc_ec_response_protocol_get_info
+struct crfpmoc_ec_response_get_protocol_info
 {
   /* Fields which exist if at least protocol version 3 supported */
   guint32 protocol_versions;
@@ -454,7 +454,9 @@ enum {
   ENROLL_SENSOR_ENROLL,        /* Enter enroll mode */
   ENROLL_WAIT_ENROLL_COMPLETE, /* Wait for command completion event */
   ENROLL_SENSOR_CHECK,         /* Verify mode has indicated completion */
-  //  ENROLL_WAIT_FINGER_UP,       /* Wait for finger to be removed */
+#ifdef WAIT_ON_ENROLL
+  ENROLL_WAIT_FINGER_UP,       /* Wait for finger to be removed */
+#endif
   ENROLL_COMMIT,               /* Download template and return print  */
   ENROLL_STATES,
 };
