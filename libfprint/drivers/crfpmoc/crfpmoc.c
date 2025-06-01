@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2024 Abhinav Baid <abhinavbaid@gmail.com>
  * Copyright (C) 2024 Felix Niederer <felix@niederer.dev>
+ * Copyright (C) 2025 Michael Evans <mike.67.442@gmail.com>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
