@@ -265,6 +265,11 @@ usb:v298Dp1010*
  ID_AUTOSUSPEND=1
  ID_PERSIST=0
 
+# Supported by libfprint driver nb2033
+usb:v298Dp2033*
+ ID_AUTOSUSPEND=1
+ ID_PERSIST=0
+
 # Supported by libfprint driver realtek
 usb:v0BDAp5813*
 usb:v0BDAp5816*
@@ -513,7 +518,6 @@ usb:v2808pA658*
 usb:v2808pC652*
 usb:v2808pA553*
 usb:v298Dp2020*
-usb:v298Dp2033*
 usb:v2DF0p0003*
 usb:v3538p0930*
  ID_AUTOSUSPEND=1
