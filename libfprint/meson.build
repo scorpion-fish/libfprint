@@ -153,6 +153,9 @@ driver_sources = {
         [ 'drivers/realtek/realtek.c' ],
     'focaltech_moc' :
         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
+    'validity' :
+        [ 'drivers/validity/validity.c',
+          'drivers/validity/vcsfw_protocol.c' ],
 }
 
 helper_sources = {

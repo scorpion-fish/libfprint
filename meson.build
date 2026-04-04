@@ -144,6 +144,7 @@ default_drivers = [
     'fpcmoc',
     'realtek',
     'focaltech_moc',
+    'validity',
 ]
 
 spi_drivers = [
@@ -178,6 +179,7 @@ endian_independent_drivers = virtual_drivers + [
     'vcom5s',
     'vfs101',
     'vfs7552',
+    'validity',
 ]
 
 all_drivers = default_drivers + virtual_drivers
