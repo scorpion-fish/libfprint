@@ -22,6 +22,7 @@
 
 #include "fpi-device.h"
 #include "fpi-ssm.h"
+#include "validity_tls.h"
 
 /* USB Endpoint addresses */
 #define VALIDITY_EP_CMD_OUT   0x01
@@ -94,8 +95,17 @@ struct _FpiDeviceValidity
   ValidityVersionInfo version_info;
   GCancellable      *interrupt_cancellable;
 
+  /* TLS session state */
+  ValidityTlsState   tls;
+
+  /* Firmware extension status */
+  gboolean           fwext_loaded;
+
   /* Command SSM: manages the send-cmd/recv-response cycle */
   FpiSsm            *cmd_ssm;
+
+  /* Open SSM: back-pointer for non-subsm child SSMs */
+  FpiSsm            *open_ssm;
 
   /* Pending response data stashed for higher-level SSM consumption */
   guint8            *cmd_response_data;

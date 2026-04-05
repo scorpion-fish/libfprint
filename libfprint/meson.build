@@ -155,7 +155,8 @@ driver_sources = {
         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
     'validity' :
         [ 'drivers/validity/validity.c',
-          'drivers/validity/vcsfw_protocol.c' ],
+          'drivers/validity/vcsfw_protocol.c',
+          'drivers/validity/validity_tls.c' ],
 }
 
 helper_sources = {

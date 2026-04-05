@@ -23,6 +23,7 @@
 #include "drivers_api.h"
 #include "fpi-byte-reader.h"
 #include "validity.h"
+#include "validity_tls.h"
 #include "vcsfw_protocol.h"
 
 G_DEFINE_TYPE (FpiDeviceValidity, fpi_device_validity, FP_TYPE_DEVICE)
@@ -172,6 +173,9 @@ typedef enum {
   OPEN_RECV_CMD19,
   OPEN_SEND_GET_FW_INFO,
   OPEN_RECV_GET_FW_INFO,
+  OPEN_TLS_READ_FLASH,
+  OPEN_TLS_DERIVE_PSK,
+  OPEN_TLS_HANDSHAKE,
   OPEN_DONE,
   OPEN_NUM_STATES,
 } ValidityOpenSsmState;
@@ -181,6 +185,83 @@ typedef struct
 {
   gboolean fwext_loaded;
 } OpenSsmData;
+
+/* Callback for GET_FW_INFO response — check if fwext is loaded */
+static void
+fw_info_recv_cb (FpiUsbTransfer *transfer,
+                 FpDevice       *device,
+                 gpointer        user_data,
+                 GError         *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+
+  if (error)
+    {
+      fpi_ssm_mark_failed (transfer->ssm, error);
+      return;
+    }
+
+  /* GET_FW_INFO response: first 2 bytes are status.
+   * 0x0000 = fwext loaded, 0xb004 = no fwext, others = error */
+  if (transfer->actual_length >= 2)
+    {
+      guint16 status = FP_READ_UINT16_LE (transfer->buffer);
+      if (status == VCSFW_STATUS_OK)
+        {
+          self->fwext_loaded = TRUE;
+          fp_info ("Firmware extension is loaded");
+        }
+      else
+        {
+          self->fwext_loaded = FALSE;
+          fp_info ("Firmware extension not loaded (status=0x%04x)", status);
+        }
+    }
+  else
+    {
+      self->fwext_loaded = FALSE;
+      fp_warn ("GET_FW_INFO response too short");
+    }
+
+  fpi_ssm_next_state (transfer->ssm);
+}
+
+/* Callback for optional flash-read child SSM */
+static void
+flash_read_ssm_done (FpiSsm   *ssm,
+                     FpDevice *dev,
+                     GError   *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+  if (error)
+    {
+      fp_warn ("TLS flash read failed: %s — skipping TLS", error->message);
+      g_clear_error (&error);
+      fpi_ssm_jump_to_state (self->open_ssm, OPEN_DONE);
+      return;
+    }
+
+  fpi_ssm_next_state (self->open_ssm);
+}
+
+/* Callback for optional TLS handshake child SSM */
+static void
+tls_handshake_ssm_done (FpiSsm   *ssm,
+                        FpDevice *dev,
+                        GError   *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+  if (error)
+    {
+      fp_warn ("TLS handshake failed: %s — continuing without TLS",
+               error->message);
+      g_clear_error (&error);
+    }
+
+  fpi_ssm_next_state (self->open_ssm);
+}
 
 static void
 open_run_state (FpiSsm   *ssm,
@@ -250,11 +331,104 @@ open_run_state (FpiSsm   *ssm,
       fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
                                   VALIDITY_MAX_TRANSFER_LEN);
       fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+                               fw_info_recv_cb, NULL);
+      break;
 
-      /* Parse result: check if fwext is loaded.
-       * We only need the 2-byte status: 0x0000 = loaded, anything else = not loaded.
-       * This is checked later when we get the actual response. For now, just read. */
+    case OPEN_TLS_READ_FLASH:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* In emulation mode (tests), skip TLS — no real device to talk to */
+        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+          {
+            fp_dbg ("Emulation mode — skipping TLS flash read");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        /* Without fwext, flash partition isn't accessible */
+        if (!self->fwext_loaded)
+          {
+            fp_info ("No firmware extension — skipping TLS "
+                     "(device needs pairing or fwext upload)");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        /* Read flash partition 1 to get TLS keys.
+         * Uses standalone SSM (not subsm) so failure is non-fatal. */
+        self->open_ssm = ssm;
+        FpiSsm *flash_ssm = fpi_ssm_new (dev,
+                                          validity_tls_flash_read_run_state,
+                                          TLS_FLASH_READ_NUM_STATES);
+        fpi_ssm_start (flash_ssm, flash_read_ssm_done);
+      }
+      break;
+
+    case OPEN_TLS_DERIVE_PSK:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* Derive PSK from hardware identity (DMI) */
+        validity_tls_derive_psk (&self->tls);
+
+        /* Flash response format (after 2-byte status already stripped):
+         *   [size:4 LE][unknown:2][flash_data:size]
+         * See python-validity: sz, = unpack('<xxLxx', rsp[:8]) */
+        GError *error = NULL;
+        if (self->cmd_response_data && self->cmd_response_len > 6)
+          {
+            guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+            const guint8 *flash_data = self->cmd_response_data + 6;
+            gsize flash_avail = self->cmd_response_len - 6;
+
+            if (flash_sz > flash_avail)
+              flash_sz = flash_avail;
+
+            fp_dbg ("TLS flash: %u bytes of data (response had %zu)",
+                    flash_sz, self->cmd_response_len);
+
+            if (!validity_tls_parse_flash (&self->tls,
+                                           flash_data,
+                                           flash_sz,
+                                           &error))
+              {
+                fp_warn ("TLS flash parse failed: %s — "
+                         "device may need pairing", error->message);
+                /* Non-fatal for now: skip TLS handshake */
+                g_clear_error (&error);
+                fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+                return;
+              }
+          }
+        else
+          {
+            fp_warn ("No flash data available — skipping TLS");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
+    case OPEN_TLS_HANDSHAKE:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        if (!self->tls.keys_loaded)
+          {
+            fp_info ("TLS keys not loaded — skipping handshake");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        self->open_ssm = ssm;
+        FpiSsm *tls_ssm = fpi_ssm_new (dev,
+                                        validity_tls_handshake_run_state,
+                                        TLS_HS_NUM_STATES);
+        fpi_ssm_start (tls_ssm, tls_handshake_ssm_done);
+      }
       break;
 
     case OPEN_DONE:
@@ -294,6 +468,7 @@ dev_open (FpDevice *device)
   G_DEBUG_HERE ();
 
   self->interrupt_cancellable = g_cancellable_new ();
+  validity_tls_init (&self->tls);
 
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (device), 0, 0, &error))
     {
@@ -321,6 +496,8 @@ dev_close (FpDevice *device)
 
   g_clear_pointer (&self->cmd_response_data, g_free);
   self->cmd_response_len = 0;
+
+  validity_tls_free (&self->tls);
 
   g_clear_object (&self->interrupt_cancellable);
 

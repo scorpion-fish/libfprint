@@ -322,6 +322,25 @@ foreach test_name: unit_tests
     )
 endforeach
 
+# Validity TLS unit tests (needs driver library + OpenSSL)
+if 'validity' in supported_drivers
+    openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
+    if openssl_dep.found()
+        validity_tls_test = executable('test-validity-tls',
+            sources: 'test-validity-tls.c',
+            dependencies: [ libfprint_private_dep, openssl_dep ],
+            c_args: common_cflags,
+            link_with: libfprint_drivers,
+            install: false,
+        )
+        test('validity-tls',
+            validity_tls_test,
+            suite: ['unit-tests'],
+            env: envs,
+        )
+    endif
+endif
+
 # Run udev rule generator with fatal warnings
 envs.set('UDEV_HWDB', udev_hwdb.full_path())
 envs.set('UDEV_HWDB_CHECK_CONTENTS', default_drivers_are_enabled ? '1' : '0')
