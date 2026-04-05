@@ -22,6 +22,7 @@
 
 #include "drivers_api.h"
 #include "fpi-byte-reader.h"
+#include "fpi-byte-utils.h"
 #include "vcsfw_protocol.h"
 
 /* ---- VcsfwCmdData lifecycle ---- */
@@ -186,6 +187,171 @@ vcsfw_cmd_send (FpiDeviceValidity *self,
 
   ssm = fpi_ssm_new (FP_DEVICE (self), vcsfw_cmd_run_state,
                       VCSFW_CMD_STATE_NUM_STATES);
+  fpi_ssm_set_data (ssm, cmd_data, vcsfw_cmd_data_free);
+
+  self->cmd_ssm = ssm;
+
+  if (parent_ssm)
+    fpi_ssm_start_subsm (parent_ssm, ssm);
+  else
+    fpi_ssm_start (ssm, cmd_ssm_done);
+}
+
+/* ================================================================
+ * TLS-wrapped command/response exchange
+ *
+ * Same pattern as vcsfw_cmd_send but wraps the outgoing command in
+ * a TLS application data record (with 0x44000000 prefix) and
+ * decrypts the incoming response before extracting the 2-byte
+ * VCSFW status.
+ * ================================================================ */
+
+static void
+tls_cmd_receive_cb (FpiUsbTransfer *transfer,
+                    FpDevice       *device,
+                    gpointer        user_data,
+                    GError         *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+  VcsfwCmdData *cmd_data = fpi_ssm_get_data (transfer->ssm);
+  guint16 status;
+
+  if (error)
+    {
+      if (cmd_data->callback)
+        cmd_data->callback (self, NULL, 0, 0, error);
+      else
+        fpi_ssm_mark_failed (transfer->ssm, error);
+      return;
+    }
+
+  /* Decrypt TLS app data response */
+  gsize decrypted_len;
+  guint8 *decrypted = validity_tls_unwrap_response (
+    &self->tls,
+    transfer->buffer, transfer->actual_length,
+    &decrypted_len, &error);
+
+  if (!decrypted)
+    {
+      if (cmd_data->callback)
+        cmd_data->callback (self, NULL, 0, 0, error);
+      else
+        fpi_ssm_mark_failed (transfer->ssm, error);
+      return;
+    }
+
+  /* Decrypted data is VCSFW response: status(2) + payload */
+  if (decrypted_len < 2)
+    {
+      g_free (decrypted);
+      error = fpi_device_error_new (FP_DEVICE_ERROR_PROTO);
+      if (cmd_data->callback)
+        cmd_data->callback (self, NULL, 0, 0, error);
+      else
+        fpi_ssm_mark_failed (transfer->ssm, error);
+      return;
+    }
+
+  status = FP_READ_UINT16_LE (decrypted);
+
+  fp_dbg ("VCSFW TLS response: status=0x%04x, len=%" G_GSIZE_FORMAT,
+          status, decrypted_len - 2);
+
+  /* Stash for parent SSM consumption */
+  self->cmd_response_status = status;
+  g_clear_pointer (&self->cmd_response_data, g_free);
+  if (decrypted_len > 2)
+    {
+      self->cmd_response_len = decrypted_len - 2;
+      self->cmd_response_data = g_memdup2 (decrypted + 2,
+                                           self->cmd_response_len);
+    }
+  else
+    {
+      self->cmd_response_len = 0;
+      self->cmd_response_data = NULL;
+    }
+
+  g_free (decrypted);
+
+  if (cmd_data->callback)
+    cmd_data->callback (self,
+                        self->cmd_response_data,
+                        self->cmd_response_len,
+                        status,
+                        NULL);
+
+  fpi_ssm_mark_completed (transfer->ssm);
+}
+
+void
+vcsfw_tls_cmd_run_state (FpiSsm   *ssm,
+                         FpDevice *dev)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+  VcsfwCmdData *cmd_data = fpi_ssm_get_data (ssm);
+  FpiUsbTransfer *transfer;
+
+  switch (fpi_ssm_get_cur_state (ssm))
+    {
+    case VCSFW_TLS_CMD_STATE_SEND:
+      {
+        /* Wrap VCSFW command as TLS application data */
+        gsize wrapped_len;
+        guint8 *wrapped = validity_tls_wrap_app_data (&self->tls,
+                                                      cmd_data->cmd_data,
+                                                      cmd_data->cmd_len,
+                                                      &wrapped_len);
+
+        /* Build USB payload: 0x44000000 prefix + TLS record */
+        gsize usb_len = 4 + wrapped_len;
+
+        fp_dbg ("VCSFW TLS send cmd 0x%02x, plaintext=%" G_GSIZE_FORMAT
+                ", wire=%" G_GSIZE_FORMAT,
+                cmd_data->cmd_data[0], cmd_data->cmd_len, usb_len);
+
+        transfer = fpi_usb_transfer_new (dev);
+        transfer->short_is_error = TRUE;
+        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, usb_len);
+        transfer->buffer[0] = 0x44;
+        transfer->buffer[1] = 0x00;
+        transfer->buffer[2] = 0x00;
+        transfer->buffer[3] = 0x00;
+        memcpy (transfer->buffer + 4, wrapped, wrapped_len);
+        g_free (wrapped);
+
+        transfer->ssm = ssm;
+        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                                 fpi_ssm_usb_transfer_cb, NULL);
+      }
+      break;
+
+    case VCSFW_TLS_CMD_STATE_RECV:
+      transfer = fpi_usb_transfer_new (dev);
+      transfer->ssm = ssm;
+      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                                  VALIDITY_MAX_TRANSFER_LEN);
+      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                               tls_cmd_receive_cb, NULL);
+      break;
+    }
+}
+
+void
+vcsfw_tls_cmd_send (FpiDeviceValidity *self,
+                    FpiSsm            *parent_ssm,
+                    const guint8      *cmd,
+                    gsize              cmd_len,
+                    VcsfwCmdCallback   callback)
+{
+  FpiSsm *ssm;
+  VcsfwCmdData *cmd_data;
+
+  cmd_data = vcsfw_cmd_data_new (cmd, cmd_len, callback);
+
+  ssm = fpi_ssm_new (FP_DEVICE (self), vcsfw_tls_cmd_run_state,
+                      VCSFW_TLS_CMD_STATE_NUM_STATES);
   fpi_ssm_set_data (ssm, cmd_data, vcsfw_cmd_data_free);
 
   self->cmd_ssm = ssm;

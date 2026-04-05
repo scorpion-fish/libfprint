@@ -179,6 +179,10 @@ typedef enum {
   OPEN_TLS_READ_FLASH,
   OPEN_TLS_DERIVE_PSK,
   OPEN_TLS_HANDSHAKE,
+  OPEN_SENSOR_IDENTIFY,
+  OPEN_SENSOR_IDENTIFY_RECV,
+  OPEN_SENSOR_FACTORY_BITS,
+  OPEN_SENSOR_FACTORY_BITS_RECV,
   OPEN_DONE,
   OPEN_NUM_STATES,
 } ValidityOpenSsmState;
@@ -488,6 +492,132 @@ open_run_state (FpiSsm   *ssm,
       }
       break;
 
+    case OPEN_SENSOR_IDENTIFY:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* Without TLS, sensor identification is not possible */
+        if (!self->tls.secure_rx)
+          {
+            fp_info ("No TLS session — skipping sensor identification");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        /* Send cmd 0x75 (identify_sensor) via TLS.
+         * NULL callback: subsm auto-advances, response stashed in
+         * self->cmd_response_data for the RECV state. */
+        guint8 cmd[] = { VCSFW_CMD_IDENTIFY_SENSOR };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case OPEN_SENSOR_IDENTIFY_RECV:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        if (self->cmd_response_status != VCSFW_STATUS_OK)
+          {
+            fp_warn ("identify_sensor failed: status=0x%04x",
+                     self->cmd_response_status);
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        if (!validity_sensor_parse_identify (self->cmd_response_data,
+                                             self->cmd_response_len,
+                                             &self->sensor.ident))
+          {
+            fp_warn ("identify_sensor: response too short");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        fp_info ("Sensor hardware: major=0x%04x version=0x%04x",
+                 self->sensor.ident.hw_major,
+                 self->sensor.ident.hw_version);
+
+        /* Look up device info and sensor type */
+        self->sensor.device_info = validity_device_info_lookup (
+          self->sensor.ident.hw_major,
+          self->sensor.ident.hw_version);
+
+        if (self->sensor.device_info)
+          {
+            fp_info ("Device: %s (type=0x%04x)",
+                     self->sensor.device_info->name,
+                     self->sensor.device_info->type);
+
+            self->sensor.type_info = validity_sensor_type_info_lookup (
+              self->sensor.device_info->type);
+
+            if (self->sensor.type_info)
+              fp_info ("Sensor type: 0x%04x, %u bytes/line, %ux repeat",
+                       self->sensor.type_info->sensor_type,
+                       self->sensor.type_info->bytes_per_line,
+                       self->sensor.type_info->repeat_multiplier);
+            else
+              fp_warn ("Unknown sensor type 0x%04x",
+                       self->sensor.device_info->type);
+          }
+        else
+          {
+            fp_warn ("Unknown hardware major=0x%04x version=0x%04x",
+                     self->sensor.ident.hw_major,
+                     self->sensor.ident.hw_version);
+          }
+
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
+    case OPEN_SENSOR_FACTORY_BITS:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* Factory bits are needed for calibration. If sensor wasn't
+         * identified, skip this step. */
+        if (!self->sensor.device_info)
+          {
+            fp_info ("No sensor info — skipping factory bits");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        /* Build and send cmd 0x6f (GET_FACTORY_BITS) with tag 0x0e00 */
+        guint8 cmd[9];
+        validity_sensor_build_factory_bits_cmd (0x0e00, cmd, sizeof (cmd));
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case OPEN_SENSOR_FACTORY_BITS_RECV:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        if (self->cmd_response_status != VCSFW_STATUS_OK)
+          {
+            fp_warn ("get_factory_bits failed: status=0x%04x",
+                     self->cmd_response_status);
+            /* Non-fatal: calibration will have to work without factory data */
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        /* Store raw factory bits for calibration (iter 5) */
+        g_clear_pointer (&self->sensor.factory_bits, g_free);
+        if (self->cmd_response_data && self->cmd_response_len > 0)
+          {
+            self->sensor.factory_bits = g_memdup2 (self->cmd_response_data,
+                                                   self->cmd_response_len);
+            self->sensor.factory_bits_len = self->cmd_response_len;
+            fp_info ("Factory bits: %zu bytes", self->sensor.factory_bits_len);
+          }
+
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
     case OPEN_DONE:
       /* All init commands sent. Mark open complete. */
       fpi_ssm_mark_completed (ssm);
@@ -526,6 +656,7 @@ dev_open (FpDevice *device)
 
   self->interrupt_cancellable = g_cancellable_new ();
   validity_tls_init (&self->tls);
+  validity_sensor_state_init (&self->sensor);
 
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (device), 0, 0, &error))
     {
@@ -554,6 +685,7 @@ dev_close (FpDevice *device)
   g_clear_pointer (&self->cmd_response_data, g_free);
   self->cmd_response_len = 0;
 
+  validity_sensor_state_clear (&self->sensor);
   validity_tls_free (&self->tls);
 
   g_clear_object (&self->interrupt_cancellable);

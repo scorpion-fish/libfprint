@@ -85,6 +85,13 @@ typedef enum {
   VCSFW_CMD_STATE_NUM_STATES,
 } VcsfwCmdSsmState;
 
+/* ---- TLS-wrapped command/response SSM states ---- */
+typedef enum {
+  VCSFW_TLS_CMD_STATE_SEND = 0,
+  VCSFW_TLS_CMD_STATE_RECV,
+  VCSFW_TLS_CMD_STATE_NUM_STATES,
+} VcsfwTlsCmdSsmState;
+
 /* ---- Context for a single command/response exchange ---- */
 typedef struct
 {
@@ -109,6 +116,15 @@ void vcsfw_cmd_send (FpiDeviceValidity *self,
                      const guint8      *cmd,
                      gsize              cmd_len,
                      VcsfwCmdCallback   callback);
+
+void vcsfw_tls_cmd_run_state (FpiSsm   *ssm,
+                              FpDevice *dev);
+
+void vcsfw_tls_cmd_send (FpiDeviceValidity *self,
+                         FpiSsm            *parent_ssm,
+                         const guint8      *cmd,
+                         gsize              cmd_len,
+                         VcsfwCmdCallback   callback);
 
 gboolean vcsfw_parse_version (const guint8       *data,
                               gsize               data_len,

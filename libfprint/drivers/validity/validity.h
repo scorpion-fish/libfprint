@@ -22,6 +22,7 @@
 
 #include "fpi-device.h"
 #include "fpi-ssm.h"
+#include "validity_sensor.h"
 #include "validity_tls.h"
 
 /* USB Endpoint addresses */
@@ -97,6 +98,9 @@ struct _FpiDeviceValidity
 
   /* TLS session state */
   ValidityTlsState   tls;
+
+  /* Sensor identification and HAL state (post-TLS) */
+  ValiditySensorState sensor;
 
   /* Firmware extension status */
   gboolean           fwext_loaded;

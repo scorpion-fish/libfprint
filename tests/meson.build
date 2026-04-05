@@ -353,6 +353,20 @@ if 'validity' in supported_drivers
         suite: ['unit-tests'],
         env: envs,
     )
+
+    # Validity sensor identification unit tests (no OpenSSL needed)
+    validity_sensor_test = executable('test-validity-sensor',
+        sources: 'test-validity-sensor.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        install: false,
+    )
+    test('validity-sensor',
+        validity_sensor_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
 endif
 
 # Run udev rule generator with fatal warnings
