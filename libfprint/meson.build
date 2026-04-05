@@ -156,7 +156,8 @@ driver_sources = {
     'validity' :
         [ 'drivers/validity/validity.c',
           'drivers/validity/vcsfw_protocol.c',
-          'drivers/validity/validity_tls.c' ],
+          'drivers/validity/validity_tls.c',
+          'drivers/validity/validity_fwext.c' ],
 }
 
 helper_sources = {

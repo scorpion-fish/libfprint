@@ -90,7 +90,8 @@ cmd_receive_cb (FpiUsbTransfer *transfer,
   fp_dbg ("VCSFW response: status=0x%04x, len=%" G_GSSIZE_FORMAT,
           status, transfer->actual_length - 2);
 
-  /* Stash raw response for direct access if needed */
+  /* Stash status and data for direct access in RECV states */
+  self->cmd_response_status = status;
   g_clear_pointer (&self->cmd_response_data, g_free);
   if (transfer->actual_length > 2)
     {

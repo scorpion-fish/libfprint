@@ -23,6 +23,7 @@
 #include "drivers_api.h"
 #include "fpi-byte-reader.h"
 #include "validity.h"
+#include "validity_fwext.h"
 #include "validity_tls.h"
 #include "vcsfw_protocol.h"
 
@@ -162,8 +163,9 @@ err_close:
  *   1) GET_VERSION (0x01)
  *   2) UNKNOWN_INIT (0x19)
  *   3) GET_FW_INFO (0x43 0x02) — check if fwext loaded
- *   4) Send init_hardcoded blob
- *   5) If no fwext: send init_hardcoded_clean_slate blob
+ *   4) Upload firmware extension (if not loaded)
+ *   5) Send init_hardcoded blob
+ *   6) If no fwext: send init_hardcoded_clean_slate blob
  */
 
 typedef enum {
@@ -173,6 +175,7 @@ typedef enum {
   OPEN_RECV_CMD19,
   OPEN_SEND_GET_FW_INFO,
   OPEN_RECV_GET_FW_INFO,
+  OPEN_UPLOAD_FWEXT,
   OPEN_TLS_READ_FLASH,
   OPEN_TLS_DERIVE_PSK,
   OPEN_TLS_HANDSHAKE,
@@ -243,6 +246,33 @@ flash_read_ssm_done (FpiSsm   *ssm,
     }
 
   fpi_ssm_next_state (self->open_ssm);
+}
+
+/* Callback for fwext upload child SSM */
+static void
+fwext_upload_ssm_done (FpiSsm   *ssm,
+                       FpDevice *dev,
+                       GError   *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+  if (error)
+    {
+      fp_warn ("Firmware extension upload failed: %s", error->message);
+      /* Non-fatal: the device will work without fwext (TLS will be skipped)
+       * but user should be informed. Continue to OPEN_DONE. */
+      g_clear_error (&error);
+      fpi_ssm_jump_to_state (self->open_ssm, OPEN_DONE);
+      return;
+    }
+
+  /* After successful upload and reboot, the device will re-enumerate
+   * on USB. We cannot continue the open sequence — report an error
+   * that tells fprintd to retry. */
+  fp_info ("Firmware extension uploaded successfully — device rebooting");
+  fpi_ssm_mark_failed (self->open_ssm,
+                        fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
+                                                  "Device rebooting after firmware upload"));
 }
 
 /* Callback for optional TLS handshake child SSM */
@@ -332,6 +362,33 @@ open_run_state (FpiSsm   *ssm,
                                   VALIDITY_MAX_TRANSFER_LEN);
       fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                                fw_info_recv_cb, NULL);
+      break;
+
+    case OPEN_UPLOAD_FWEXT:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* If fwext is already loaded, skip upload */
+        if (self->fwext_loaded)
+          {
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        /* In emulation mode, skip upload — no real device */
+        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+          {
+            fp_dbg ("Emulation mode — skipping fwext upload");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        fp_info ("Firmware extension not loaded — starting upload");
+
+        self->open_ssm = ssm;
+        FpiSsm *fwext_ssm = validity_fwext_upload_ssm_new (dev);
+        fpi_ssm_start (fwext_ssm, fwext_upload_ssm_done);
+      }
       break;
 
     case OPEN_TLS_READ_FLASH:

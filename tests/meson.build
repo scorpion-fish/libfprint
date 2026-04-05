@@ -339,6 +339,20 @@ if 'validity' in supported_drivers
             env: envs,
         )
     endif
+
+    # Validity fwext unit tests (no OpenSSL needed)
+    validity_fwext_test = executable('test-validity-fwext',
+        sources: 'test-validity-fwext.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        install: false,
+    )
+    test('validity-fwext',
+        validity_fwext_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
 endif
 
 # Run udev rule generator with fatal warnings

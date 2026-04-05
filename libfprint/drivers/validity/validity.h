@@ -108,6 +108,7 @@ struct _FpiDeviceValidity
   FpiSsm            *open_ssm;
 
   /* Pending response data stashed for higher-level SSM consumption */
+  guint16            cmd_response_status;
   guint8            *cmd_response_data;
   gsize              cmd_response_len;
 };
