@@ -42,9 +42,6 @@
 #include "validity.h"
 #include "vcsfw_protocol.h"
 
-/* Magic length for enrollment response parsing (hardcoded in DLL) */
-#define ENROLLMENT_MAGIC_LEN 0x38
-
 /* ================================================================
  * Interrupt helpers — read from EP 0x83
  * ================================================================ */
@@ -147,17 +144,7 @@ start_interrupt_wait (FpiDeviceValidity *self,
  *   tag 0 → template, tag 1 → header, tag 3 → tid (enrollment complete)
  * ================================================================ */
 
-typedef struct
-{
-  guint8 *header;
-  gsize   header_len;
-  guint8 *template_data;
-  gsize   template_len;
-  guint8 *tid;
-  gsize   tid_len;
-} EnrollmentUpdateResult;
-
-static void
+void
 enrollment_update_result_clear (EnrollmentUpdateResult *r)
 {
   g_clear_pointer (&r->header, g_free);
@@ -166,7 +153,7 @@ enrollment_update_result_clear (EnrollmentUpdateResult *r)
   memset (r, 0, sizeof (*r));
 }
 
-static gboolean
+gboolean
 parse_enrollment_update_response (const guint8            *data,
                                   gsize                    data_len,
                                   EnrollmentUpdateResult  *result)

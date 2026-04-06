@@ -264,6 +264,24 @@ struct _FpiDeviceValidity
 /* Enrollment SSM (validity_enroll.c) */
 void validity_enroll (FpDevice *device);
 
+/* Enrollment response parsing — exposed for unit testing */
+#define ENROLLMENT_MAGIC_LEN 0x38
+
+typedef struct
+{
+  guint8 *header;
+  gsize   header_len;
+  guint8 *template_data;
+  gsize   template_len;
+  guint8 *tid;
+  gsize   tid_len;
+} EnrollmentUpdateResult;
+
+void     enrollment_update_result_clear (EnrollmentUpdateResult *r);
+gboolean parse_enrollment_update_response (const guint8            *data,
+                                           gsize                    data_len,
+                                           EnrollmentUpdateResult  *result);
+
 /* Verify/Identify SSMs (validity_verify.c) */
 void validity_verify (FpDevice *device);
 void validity_identify (FpDevice *device);

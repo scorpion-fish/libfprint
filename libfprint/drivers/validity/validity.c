@@ -164,9 +164,9 @@ err_close:
  *   1) GET_VERSION (0x01)
  *   2) UNKNOWN_INIT (0x19)
  *   3) GET_FW_INFO (0x43 0x02) — check if fwext loaded
- *   4) Upload firmware extension (if not loaded)
- *   5) Send init_hardcoded blob
- *   6) If no fwext: send init_hardcoded_clean_slate blob
+ *   4) Send init_hardcoded blob (per-device, via HAL)
+ *   5) If no fwext: send init_hardcoded_clean_slate blob
+ *   6) Upload firmware extension (if not loaded)
  */
 
 typedef enum {
@@ -176,6 +176,10 @@ typedef enum {
   OPEN_RECV_CMD19,
   OPEN_SEND_GET_FW_INFO,
   OPEN_RECV_GET_FW_INFO,
+  OPEN_SEND_INIT_HARDCODED,
+  OPEN_RECV_INIT_HARDCODED,
+  OPEN_SEND_INIT_CLEAN_SLATE,
+  OPEN_RECV_INIT_CLEAN_SLATE,
   OPEN_UPLOAD_FWEXT,
   OPEN_PAIR,
   OPEN_TLS_READ_FLASH,
@@ -410,6 +414,105 @@ open_run_state (FpiSsm   *ssm,
                                   VALIDITY_MAX_TRANSFER_LEN);
       fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                                fw_info_recv_cb, NULL);
+      break;
+
+    case OPEN_SEND_INIT_HARDCODED:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+        const ValidityDeviceDesc *desc =
+          validity_hal_device_lookup (self->dev_type);
+
+        if (!desc || !desc->init_hardcoded)
+          {
+            fp_warn ("No init_hardcoded blob for dev_type %u — skipping",
+                     self->dev_type);
+            fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
+            return;
+          }
+
+        /* In emulation mode, skip raw USB blobs */
+        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+          {
+            fp_dbg ("Emulation mode — skipping init_hardcoded");
+            fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
+            return;
+          }
+
+        fp_dbg ("Sending init_hardcoded (%zu bytes)", desc->init_hardcoded_len);
+        transfer = fpi_usb_transfer_new (dev);
+        transfer->short_is_error = TRUE;
+        transfer->ssm = ssm;
+        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                                    desc->init_hardcoded_len);
+        memcpy (transfer->buffer, desc->init_hardcoded,
+                desc->init_hardcoded_len);
+        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                                 fpi_ssm_usb_transfer_cb, NULL);
+      }
+      break;
+
+    case OPEN_RECV_INIT_HARDCODED:
+      transfer = fpi_usb_transfer_new (dev);
+      transfer->ssm = ssm;
+      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                                  VALIDITY_MAX_TRANSFER_LEN);
+      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                               fpi_ssm_usb_transfer_cb, NULL);
+      break;
+
+    case OPEN_SEND_INIT_CLEAN_SLATE:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* clean_slate is only sent when fwext is NOT loaded */
+        if (self->fwext_loaded)
+          {
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        const ValidityDeviceDesc *desc =
+          validity_hal_device_lookup (self->dev_type);
+
+        if (!desc || !desc->init_clean_slate)
+          {
+            fp_dbg ("No init_clean_slate blob — skipping");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        fp_info ("Fwext not loaded — sending init_clean_slate (%zu bytes)",
+                 desc->init_clean_slate_len);
+        transfer = fpi_usb_transfer_new (dev);
+        transfer->short_is_error = TRUE;
+        transfer->ssm = ssm;
+        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                                    desc->init_clean_slate_len);
+        memcpy (transfer->buffer, desc->init_clean_slate,
+                desc->init_clean_slate_len);
+        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                                 fpi_ssm_usb_transfer_cb, NULL);
+      }
+      break;
+
+    case OPEN_RECV_INIT_CLEAN_SLATE:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* If fwext loaded, we skipped the send — just advance */
+        if (self->fwext_loaded)
+          {
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        transfer = fpi_usb_transfer_new (dev);
+        transfer->ssm = ssm;
+        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                                    VALIDITY_MAX_TRANSFER_LEN);
+        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                                 fpi_ssm_usb_transfer_cb, NULL);
+      }
       break;
 
     case OPEN_UPLOAD_FWEXT:

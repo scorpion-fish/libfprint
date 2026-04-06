@@ -413,6 +413,20 @@ if 'validity' in supported_drivers
         env: envs,
     )
 
+    # Validity enrollment response parsing unit tests
+    validity_enroll_test = executable('test-validity-enroll',
+        sources: 'test-validity-enroll.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        install: false,
+    )
+    test('validity-enroll',
+        validity_enroll_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
+
     # Validity HAL unit tests
     validity_hal_test = executable('test-validity-hal',
         sources: 'test-validity-hal.c',
