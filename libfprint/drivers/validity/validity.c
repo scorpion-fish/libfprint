@@ -24,6 +24,7 @@
 #include "fpi-byte-reader.h"
 #include "validity.h"
 #include "validity_fwext.h"
+#include "validity_pair.h"
 #include "validity_tls.h"
 #include "vcsfw_protocol.h"
 
@@ -176,6 +177,7 @@ typedef enum {
   OPEN_SEND_GET_FW_INFO,
   OPEN_RECV_GET_FW_INFO,
   OPEN_UPLOAD_FWEXT,
+  OPEN_PAIR,
   OPEN_TLS_READ_FLASH,
   OPEN_TLS_DERIVE_PSK,
   OPEN_TLS_HANDSHAKE,
@@ -278,6 +280,47 @@ fwext_upload_ssm_done (FpiSsm   *ssm,
   fpi_ssm_mark_failed (self->open_ssm,
                         fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
                                                   "Device rebooting after firmware upload"));
+}
+
+/* Callback for pairing child SSM */
+static void
+pair_ssm_done (FpiSsm   *ssm,
+               FpDevice *dev,
+               GError   *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+  if (error)
+    {
+      /* Check if the pairing caused a reboot — same pattern as fwext upload */
+      if (g_error_matches (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_REMOVED))
+        {
+          fp_info ("Device rebooting after pairing");
+          fpi_ssm_mark_failed (self->open_ssm, error);
+          return;
+        }
+
+      fp_warn ("Pairing failed: %s — continuing (device may not work)",
+               error->message);
+      g_clear_error (&error);
+    }
+
+  /* Check if pairing caused a reboot (PAIR_REBOOT_RECV was reached) */
+  if (self->pair_state.priv_blob != NULL)
+    {
+      /* Pairing was performed and device is rebooting.
+       * Signal to fprintd to retry the open. */
+      fp_info ("Pairing complete — device rebooting, signalling removal");
+      validity_pair_state_free (&self->pair_state);
+      fpi_ssm_mark_failed (self->open_ssm,
+                            fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
+                                                      "Device rebooting after pairing"));
+      return;
+    }
+
+  /* Pairing was not needed (num_partitions > 0) — continue */
+  validity_pair_state_free (&self->pair_state);
+  fpi_ssm_next_state (self->open_ssm);
 }
 
 /* Callback for optional TLS handshake child SSM */
@@ -393,6 +436,34 @@ open_run_state (FpiSsm   *ssm,
         self->open_ssm = ssm;
         FpiSsm *fwext_ssm = validity_fwext_upload_ssm_new (dev);
         fpi_ssm_start (fwext_ssm, fwext_upload_ssm_done);
+      }
+      break;
+
+    case OPEN_PAIR:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* In emulation mode, skip pairing */
+        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+          {
+            fp_dbg ("Emulation mode — skipping pairing check");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        /* Without fwext, no flash commands work */
+        if (!self->fwext_loaded)
+          {
+            fp_info ("No firmware extension — skipping pairing check");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        fp_info ("Starting pairing check…");
+        validity_pair_state_init (&self->pair_state);
+        self->open_ssm = ssm;
+        FpiSsm *pair_ssm = validity_pair_ssm_new (dev);
+        fpi_ssm_start (pair_ssm, pair_ssm_done);
       }
       break;
 
@@ -737,6 +808,7 @@ dev_close (FpDevice *device)
 
   validity_capture_state_clear (&self->capture);
   validity_sensor_state_clear (&self->sensor);
+  validity_pair_state_free (&self->pair_state);
   validity_tls_free (&self->tls);
 
   g_clear_object (&self->interrupt_cancellable);

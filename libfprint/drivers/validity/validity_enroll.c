@@ -354,7 +354,7 @@ enroll_run_state (FpiSsm   *ssm,
       {
         /* Send db_write_enable blob before enrollment_update */
         gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (&blob_len);
+        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
         vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
       }
       break;
@@ -504,7 +504,7 @@ enroll_run_state (FpiSsm   *ssm,
       {
         /* Enable DB writes for storing the finger record */
         gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (&blob_len);
+        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
         vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
       }
       break;

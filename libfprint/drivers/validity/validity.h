@@ -24,6 +24,7 @@
 #include "fpi-ssm.h"
 #include "validity_capture.h"
 #include "validity_db.h"
+#include "validity_pair.h"
 #include "validity_sensor.h"
 #include "validity_tls.h"
 
@@ -217,6 +218,9 @@ struct _FpiDeviceValidity
 
   /* Firmware extension status */
   gboolean           fwext_loaded;
+
+  /* Pairing state (for uninitialized devices) */
+  ValidityPairState  pair_state;
 
   /* Calibration state */
   gboolean           calibrated;

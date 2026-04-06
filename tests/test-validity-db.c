@@ -15,6 +15,7 @@
 #include "fpi-byte-utils.h"
 
 #include "drivers/validity/validity_db.h"
+#include "drivers/validity/validity.h"
 #include "drivers/validity/vcsfw_protocol.h"
 
 /* ================================================================
@@ -567,12 +568,24 @@ static void
 test_db_write_enable_blob (void)
 {
   gsize len;
-  const guint8 *blob = validity_db_get_write_enable_blob (&len);
+
+  /* Test with 009a device type (known to have a 3621-byte blob) */
+  const guint8 *blob = validity_db_get_write_enable_blob (VALIDITY_DEV_9A, &len);
 
   g_assert_nonnull (blob);
   g_assert_cmpuint (len, >, 0);
-  /* The 009a blob is 3621 bytes */
   g_assert_cmpuint (len, ==, 3621);
+
+  /* Test all supported device types return valid blobs */
+  const guint dev_types[] = { VALIDITY_DEV_90, VALIDITY_DEV_97,
+                              VALIDITY_DEV_9A, VALIDITY_DEV_9D };
+  for (guint i = 0; i < G_N_ELEMENTS (dev_types); i++)
+    {
+      gsize dbe_len;
+      const guint8 *dbe = validity_db_get_write_enable_blob (dev_types[i], &dbe_len);
+      g_assert_nonnull (dbe);
+      g_assert_cmpuint (dbe_len, >, 0);
+    }
 }
 
 /* ================================================================

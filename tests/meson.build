@@ -412,6 +412,36 @@ if 'validity' in supported_drivers
         suite: ['unit-tests'],
         env: envs,
     )
+
+    # Validity HAL unit tests
+    validity_hal_test = executable('test-validity-hal',
+        sources: 'test-validity-hal.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        install: false,
+    )
+    test('validity-hal',
+        validity_hal_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
+
+    # Validity pairing unit tests
+    if openssl_dep.found()
+        validity_pair_test = executable('test-validity-pair',
+            sources: 'test-validity-pair.c',
+            dependencies: [ libfprint_private_dep, openssl_dep ],
+            c_args: common_cflags,
+            link_with: libfprint_drivers,
+            install: false,
+        )
+        test('validity-pair',
+            validity_pair_test,
+            suite: ['unit-tests'],
+            env: envs,
+        )
+    endif
 endif
 
 # Run udev rule generator with fatal warnings

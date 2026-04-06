@@ -24,6 +24,7 @@
 #include "fpi-byte-utils.h"
 #include "validity.h"
 #include "validity_fwext.h"
+#include "validity_hal.h"
 #include "vcsfw_protocol.h"
 
 #include <gio/gio.h>
@@ -59,12 +60,7 @@ static const gchar *firmware_search_paths[] = {
   NULL,
 };
 
-/* ---- db_write_enable blob for 06cb:009a (3621 bytes) ----
- * Opaque encrypted blob sent before each flash write.
- * The sensor firmware decrypts this internally.
- * Extracted from python-validity blobs_9a.py.
- * TODO: Iteration 6 (HAL) will consolidate blobs for all PIDs. */
-#include "validity_blob_dbe_009a.inc"
+/* db_write_enable blobs now live in HAL (validity_hal.c) */
 
 /* ================================================================
  * Firmware info parsing
@@ -336,16 +332,16 @@ validity_fwext_get_db_write_enable (guint16  vid,
                                     guint16  pid,
                                     gsize   *len)
 {
-  /* Currently only 06cb:009a is supported.
-   * Iteration 6 (HAL) will add blobs for all PIDs. */
-  if (vid == 0x06cb && pid == 0x009a)
+  const ValidityDeviceDesc *desc = validity_hal_device_lookup_by_pid (vid, pid);
+
+  if (!desc || !desc->db_write_enable || desc->db_write_enable_len == 0)
     {
-      *len = sizeof (db_write_enable_009a);
-      return db_write_enable_009a;
+      *len = 0;
+      return NULL;
     }
 
-  *len = 0;
-  return NULL;
+  *len = desc->db_write_enable_len;
+  return desc->db_write_enable;
 }
 
 /* ================================================================

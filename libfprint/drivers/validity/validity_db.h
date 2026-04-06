@@ -300,4 +300,4 @@ guint8 *validity_db_build_cmd_match_cleanup (gsize *out_len);
  * db_write_enable blob access
  * ================================================================ */
 
-const guint8 *validity_db_get_write_enable_blob (gsize *out_len);
+const guint8 *validity_db_get_write_enable_blob (guint dev_type, gsize *out_len);

@@ -162,7 +162,9 @@ driver_sources = {
           'drivers/validity/validity_capture.c',
           'drivers/validity/validity_db.c',
           'drivers/validity/validity_enroll.c',
-          'drivers/validity/validity_verify.c' ],
+          'drivers/validity/validity_verify.c',
+          'drivers/validity/validity_hal.c',
+          'drivers/validity/validity_pair.c' ],
 }
 
 helper_sources = {

@@ -29,10 +29,8 @@
 #include "fpi-byte-reader.h"
 #include "fpi-byte-utils.h"
 #include "validity_db.h"
+#include "validity_hal.h"
 #include "vcsfw_protocol.h"
-
-/* Include the db_write_enable blob for 009a */
-#include "validity_blob_dbe_009a.inc"
 
 /* ================================================================
  * Structure cleanup helpers
@@ -780,8 +778,16 @@ validity_db_build_finger_data (guint16       subtype,
  * ================================================================ */
 
 const guint8 *
-validity_db_get_write_enable_blob (gsize *out_len)
+validity_db_get_write_enable_blob (guint dev_type, gsize *out_len)
 {
-  *out_len = sizeof (db_write_enable_009a);
-  return db_write_enable_009a;
+  const ValidityDeviceDesc *desc = validity_hal_device_lookup (dev_type);
+
+  if (!desc || !desc->db_write_enable || desc->db_write_enable_len == 0)
+    {
+      *out_len = 0;
+      return NULL;
+    }
+
+  *out_len = desc->db_write_enable_len;
+  return desc->db_write_enable;
 }
