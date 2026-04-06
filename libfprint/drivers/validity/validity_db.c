@@ -55,6 +55,13 @@ validity_user_storage_clear (ValidityUserStorage *storage)
 }
 
 void
+validity_match_result_clear (ValidityMatchResult *result)
+{
+  g_clear_pointer (&result->hash, g_free);
+  memset (result, 0, sizeof (*result));
+}
+
+void
 validity_user_clear (ValidityUser *user)
 {
   g_clear_pointer (&user->identity, g_free);

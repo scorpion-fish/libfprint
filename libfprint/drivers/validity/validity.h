@@ -266,3 +266,7 @@ void validity_identify (FpDevice *device);
 void validity_list (FpDevice *device);
 void validity_delete (FpDevice *device);
 void validity_clear_storage (FpDevice *device);
+
+/* Gallery matching helper (validity_verify.c) */
+FpPrint *validity_find_gallery_match (GPtrArray *gallery,
+                                      guint16    subtype);

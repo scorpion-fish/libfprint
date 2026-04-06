@@ -397,6 +397,21 @@ if 'validity' in supported_drivers
         suite: ['unit-tests'],
         env: envs,
     )
+
+    # Validity verify/identify/delete/clear regression tests
+    validity_verify_test = executable('test-validity-verify',
+        sources: 'test-validity-verify.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        link_whole: test_utils,
+        install: false,
+    )
+    test('validity-verify',
+        validity_verify_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
 endif
 
 # Run udev rule generator with fatal warnings

@@ -167,20 +167,13 @@ verify_start_interrupt_wait (FpiDeviceValidity *self,
  *   tag 4 → hash (variable length)
  * ================================================================ */
 
-typedef struct
-{
-  gboolean matched;
-  guint32  user_dbid;
-  guint16  subtype;
-  guint8  *hash;
-  gsize    hash_len;
-} MatchResult;
+/* MatchResult is now ValidityMatchResult in validity_db.h */
+typedef ValidityMatchResult MatchResult;
 
 static void
 match_result_clear (MatchResult *r)
 {
-  g_clear_pointer (&r->hash, g_free);
-  memset (r, 0, sizeof (*r));
+  validity_match_result_clear (r);
 }
 
 /**
@@ -203,10 +196,10 @@ match_result_clear (MatchResult *r)
  * Returns: %TRUE if parsing succeeded (result may still be !matched
  *          if the dict was empty), %FALSE on malformed data.
  */
-static gboolean
-parse_match_result (const guint8 *data,
-                    gsize         data_len,
-                    MatchResult  *result)
+gboolean
+validity_parse_match_result (const guint8        *data,
+                             gsize                data_len,
+                             ValidityMatchResult *result)
 {
   FpiByteReader reader;
   guint16 total_len;
@@ -274,6 +267,37 @@ parse_match_result (const guint8 *data,
     }
 
   return TRUE;
+}
+
+/**
+ * validity_find_gallery_match:
+ * @gallery: (element-type FpPrint): array of gallery prints
+ * @subtype: sensor finger subtype from match result
+ *
+ * Find the gallery print whose finger matches the given sensor subtype.
+ * Falls back to the first gallery entry if no subtype match is found
+ * (the sensor confirmed a match; we just can't correlate the subtype).
+ *
+ * Returns: (nullable): the matching FpPrint, or %NULL if gallery is empty
+ */
+FpPrint *
+validity_find_gallery_match (GPtrArray *gallery,
+                             guint16    subtype)
+{
+  if (!gallery || gallery->len == 0)
+    return NULL;
+
+  gint matched_finger = validity_subtype_to_finger (subtype);
+
+  for (guint i = 0; i < gallery->len; i++)
+    {
+      FpPrint *candidate = g_ptr_array_index (gallery, i);
+      if (fp_print_get_finger (candidate) == (FpFinger) matched_finger)
+        return candidate;
+    }
+
+  /* Fallback: sensor confirmed a match but we can't correlate the subtype */
+  return g_ptr_array_index (gallery, 0);
 }
 
 /* ================================================================
@@ -466,7 +490,7 @@ verify_ssm_done (FpiSsm   *ssm,
 
   if (self->bulk_data && self->bulk_data_len > 0)
     {
-      if (parse_match_result (self->bulk_data, self->bulk_data_len, &match))
+      if (validity_parse_match_result (self->bulk_data, self->bulk_data_len, &match))
         have_match = match.matched;
     }
 
@@ -481,31 +505,12 @@ verify_ssm_done (FpiSsm   *ssm,
            * the finger subtype. The sensor does the actual 1:N match
            * internally; we just need to find which gallery FpPrint
            * corresponds to the matched subtype. */
-          FpPrint *gallery_match = NULL;
           GPtrArray *gallery = NULL;
 
           fpi_device_get_identify_data (dev, &gallery);
 
-          if (gallery)
-            {
-              gint matched_finger = validity_subtype_to_finger (match.subtype);
-
-              for (guint i = 0; i < gallery->len; i++)
-                {
-                  FpPrint *candidate = g_ptr_array_index (gallery, i);
-                  if (fp_print_get_finger (candidate) == (FpFinger) matched_finger)
-                    {
-                      gallery_match = candidate;
-                      break;
-                    }
-                }
-
-              /* If no finger match, fall back to first gallery print —
-               * the sensor confirmed a match even if we can't correlate
-               * the subtype to a specific gallery entry. */
-              if (!gallery_match && gallery->len > 0)
-                gallery_match = g_ptr_array_index (gallery, 0);
-            }
+          FpPrint *gallery_match = validity_find_gallery_match (
+            gallery, match.subtype);
 
           fpi_device_identify_report (dev, gallery_match, NULL, NULL);
         }

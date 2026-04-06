@@ -137,6 +137,24 @@ typedef struct
 } ValidityRecordChildren;
 
 /* ================================================================
+ * Match result — parsed from cmd 0x60 (get_match_result) response
+ * ================================================================ */
+typedef struct
+{
+  gboolean matched;      /* TRUE if user_dbid (tag 1) was found */
+  guint32  user_dbid;    /* tag 1: matched user record dbid */
+  guint16  subtype;      /* tag 3: matched finger subtype */
+  guint8  *hash;         /* tag 4: match hash (owned, g_free) */
+  gsize    hash_len;
+} ValidityMatchResult;
+
+void validity_match_result_clear (ValidityMatchResult *result);
+
+gboolean validity_parse_match_result (const guint8        *data,
+                                      gsize                data_len,
+                                      ValidityMatchResult *result);
+
+/* ================================================================
  * Command builders — produce binary TLS command payloads
  *
  * All returned buffers are g_malloc'd and must be g_free'd by caller.
