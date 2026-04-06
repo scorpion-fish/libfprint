@@ -22,6 +22,7 @@
 
 #include "fpi-device.h"
 #include "fpi-ssm.h"
+#include "validity_capture.h"
 #include "validity_sensor.h"
 #include "validity_tls.h"
 
@@ -101,6 +102,9 @@ struct _FpiDeviceValidity
 
   /* Sensor identification and HAL state (post-TLS) */
   ValiditySensorState sensor;
+
+  /* Capture program infrastructure and calibration state */
+  ValidityCaptureState capture;
 
   /* Firmware extension status */
   gboolean           fwext_loaded;

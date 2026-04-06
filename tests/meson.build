@@ -367,6 +367,22 @@ if 'validity' in supported_drivers
         suite: ['unit-tests'],
         env: envs,
     )
+
+    # Validity capture infrastructure unit tests (needs OpenSSL for clean slate)
+    if openssl_dep.found()
+        validity_capture_test = executable('test-validity-capture',
+            sources: 'test-validity-capture.c',
+            dependencies: [ libfprint_private_dep, openssl_dep ],
+            c_args: common_cflags,
+            link_with: libfprint_drivers,
+            install: false,
+        )
+        test('validity-capture',
+            validity_capture_test,
+            suite: ['unit-tests'],
+            env: envs,
+        )
+    endif
 endif
 
 # Run udev rule generator with fatal warnings

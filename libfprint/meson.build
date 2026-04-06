@@ -158,7 +158,8 @@ driver_sources = {
           'drivers/validity/vcsfw_protocol.c',
           'drivers/validity/validity_tls.c',
           'drivers/validity/validity_fwext.c',
-          'drivers/validity/validity_sensor.c' ],
+          'drivers/validity/validity_sensor.c',
+          'drivers/validity/validity_capture.c' ],
 }
 
 helper_sources = {

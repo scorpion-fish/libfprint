@@ -183,6 +183,7 @@ typedef enum {
   OPEN_SENSOR_IDENTIFY_RECV,
   OPEN_SENSOR_FACTORY_BITS,
   OPEN_SENSOR_FACTORY_BITS_RECV,
+  OPEN_CAPTURE_SETUP,
   OPEN_DONE,
   OPEN_NUM_STATES,
 } ValidityOpenSsmState;
@@ -618,6 +619,48 @@ open_run_state (FpiSsm   *ssm,
       }
       break;
 
+    case OPEN_CAPTURE_SETUP:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* Initialize capture state from sensor identification and factory bits.
+         * Requires: sensor.type_info and sensor.device_info from IDENTIFY,
+         * sensor.factory_bits from FACTORY_BITS. */
+        if (!self->sensor.type_info || !self->sensor.device_info)
+          {
+            fp_info ("No sensor type info — skipping capture setup");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
+        validity_capture_state_init (&self->capture);
+
+        if (!validity_capture_state_setup (&self->capture,
+                                           self->sensor.type_info,
+                                           self->sensor.device_info->type,
+                                           self->version_info.version_major,
+                                           self->version_info.version_minor,
+                                           self->sensor.factory_bits,
+                                           self->sensor.factory_bits_len))
+          {
+            fp_warn ("Capture state setup failed — "
+                     "enrollment/verification will not be available");
+            /* Non-fatal: device can still be used for identification
+             * if calibration data exists on flash */
+          }
+        else
+          {
+            fp_info ("Capture state: %u bytes/line, %u lines/frame, "
+                     "type1=%d",
+                     self->capture.bytes_per_line,
+                     self->capture.lines_per_frame,
+                     self->capture.is_type1_device);
+          }
+
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
     case OPEN_DONE:
       /* All init commands sent. Mark open complete. */
       fpi_ssm_mark_completed (ssm);
@@ -657,6 +700,7 @@ dev_open (FpDevice *device)
   self->interrupt_cancellable = g_cancellable_new ();
   validity_tls_init (&self->tls);
   validity_sensor_state_init (&self->sensor);
+  validity_capture_state_init (&self->capture);
 
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (device), 0, 0, &error))
     {
@@ -685,6 +729,7 @@ dev_close (FpDevice *device)
   g_clear_pointer (&self->cmd_response_data, g_free);
   self->cmd_response_len = 0;
 
+  validity_capture_state_clear (&self->capture);
   validity_sensor_state_clear (&self->sensor);
   validity_tls_free (&self->tls);
 
