@@ -520,8 +520,8 @@ enroll_run_state (FpiSsm   *ssm,
             return;
           }
 
-        /* TODO: In a full implementation, we'd look up/create user here.
-         * For now, we create a new user record with a UUID identity. */
+        /* Proceed to create a new user record with a UUID identity.
+         * python-validity: usr = db.new_user(identity) */
         fpi_ssm_next_state (ssm);
       }
       break;
@@ -529,20 +529,31 @@ enroll_run_state (FpiSsm   *ssm,
     case ENROLL_CREATE_USER:
       {
         /* Create user with UUID identity via cmd 0x47 (new_record).
-         * First need to get the storage to use as parent. This requires
-         * a command exchange. For simplicity, we use the storage dbid
-         * that was part of the open-time DB init. */
+         * python-validity: usr = db.new_user(identity)
+         * → new_record(stg.dbid, 5, stg.dbid, identity_to_bytes(identity))
+         *
+         * We generate a UUID for the user identity. */
 
-        /* Build identity from the print's driver data (UUID) */
         FpPrint *print = NULL;
-        g_autofree gchar *user_id = NULL;
         g_autofree guint8 *identity = NULL;
         gsize identity_len;
 
         fpi_device_get_enroll_data (dev, &print);
-        identity = validity_db_build_identity (user_id, &identity_len);
 
-        /* Store user_id in print for later retrieval */
+        /* Generate a UUID string for this enrollment.
+         * Use g_uuid_string_random() for a unique per-enrollment identity. */
+        g_autofree gchar *user_id = g_uuid_string_random ();
+
+        identity = validity_db_build_identity (user_id, &identity_len);
+        if (!identity)
+          {
+            fp_warn ("Failed to build identity for user '%s'", user_id);
+            fpi_ssm_mark_failed (ssm,
+                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+            return;
+          }
+
+        /* Store user_id in print for later retrieval (e.g. delete) */
         GVariant *data = g_variant_new_string (user_id);
         g_object_set_data_full (G_OBJECT (print), "validity-user-id",
                                 g_variant_ref_sink (data),
@@ -580,9 +591,7 @@ enroll_run_state (FpiSsm   *ssm,
                                              &user_dbid))
           {
             fp_info ("Created user record: dbid=%u", user_dbid);
-            /* Store user_dbid for finger creation.
-             * Reuse cmd_response_status field temporarily. */
-            self->delete_storage_dbid = user_dbid;
+            self->enroll_user_dbid = user_dbid;
           }
         else
           {
@@ -605,7 +614,7 @@ enroll_run_state (FpiSsm   *ssm,
         finger = fp_print_get_finger (print);
 
         guint16 subtype = validity_finger_to_subtype (finger);
-        guint16 user_dbid = self->delete_storage_dbid;
+        guint16 user_dbid = self->enroll_user_dbid;
 
         /* Build finger data from template + tid */
         gsize finger_data_len;

@@ -327,29 +327,16 @@ validity_db_build_cmd_capture_stop (gsize *out_len)
 guint8 *
 validity_db_build_cmd_match_finger (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 12);
+  /* python-validity: pack('<BBBHHHHH', 0x56, 2, 0xFF, 0, 0, 1, 0, 0)
+   * = B(1)+B(1)+B(1)+H(2)+H(2)+H(2)+H(2)+H(2) = 13 bytes */
+  guint8 *cmd = g_new0 (guint8, 13);
 
   cmd[0] = VCSFW_CMD_MATCH_FINGER;
-  cmd[1] = 0x02;  /* match type */
+  cmd[1] = 0x02;  /* match type: match against any storage/user */
   cmd[2] = 0xFF;  /* match against all subtypes */
   FP_WRITE_UINT16_LE (&cmd[3], 0);   /* stg_id = any */
   FP_WRITE_UINT16_LE (&cmd[5], 0);   /* usr_id = any */
   FP_WRITE_UINT16_LE (&cmd[7], 1);   /* unknown, always 1 */
-  FP_WRITE_UINT16_LE (&cmd[9], 0);
-  /* cmd[11] already 0 from g_new0, total = 12 bytes
-   * but python-validity uses 11 bytes: pack('<BBBHHHHH', ...) = 1+1+1+2+2+2+2+2 = 13
-   * Actually: B(1)+B(1)+B(1)+H(2)+H(2)+H(2)+H(2)+H(2) = 13 */
-
-  /* Correct: recalculate per python-validity format */
-  g_free (cmd);
-
-  cmd = g_new0 (guint8, 13);
-  cmd[0] = VCSFW_CMD_MATCH_FINGER;
-  cmd[1] = 0x02;
-  cmd[2] = 0xFF;
-  FP_WRITE_UINT16_LE (&cmd[3], 0);   /* stg_id */
-  FP_WRITE_UINT16_LE (&cmd[5], 0);   /* usr_id */
-  FP_WRITE_UINT16_LE (&cmd[7], 1);
   FP_WRITE_UINT16_LE (&cmd[9], 0);
   FP_WRITE_UINT16_LE (&cmd[11], 0);
 

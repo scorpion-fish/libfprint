@@ -184,6 +184,16 @@ typedef enum {
   DELETE_NUM_STATES,
 } ValidityDeleteState;
 
+/* Clear storage SSM states */
+typedef enum {
+  CLEAR_GET_STORAGE = 0,
+  CLEAR_GET_STORAGE_RECV,
+  CLEAR_DEL_USER,
+  CLEAR_DEL_USER_RECV,
+  CLEAR_DONE,
+  CLEAR_NUM_STATES,
+} ValidityClearState;
+
 #define FPI_TYPE_DEVICE_VALIDITY (fpi_device_validity_get_type ())
 G_DECLARE_FINAL_TYPE (FpiDeviceValidity, fpi_device_validity,
                       FPI, DEVICE_VALIDITY, FpDevice)
@@ -217,6 +227,7 @@ struct _FpiDeviceValidity
   guint8            *enroll_template;
   gsize              enroll_template_len;
   guint              enroll_stage;
+  guint16            enroll_user_dbid;
 
   /* Verify/identify mode flag: TRUE = identify, FALSE = verify */
   gboolean           identify_mode;
@@ -227,6 +238,8 @@ struct _FpiDeviceValidity
 
   /* Delete state */
   guint16            delete_storage_dbid;
+  guint16            delete_finger_subtype;
+  guint16            delete_finger_dbid;
 
   /* Command SSM: manages the send-cmd/recv-response cycle */
   FpiSsm            *cmd_ssm;
