@@ -23,6 +23,7 @@
 #include "fpi-device.h"
 #include "fpi-ssm.h"
 #include "validity_capture.h"
+#include "validity_db.h"
 #include "validity_sensor.h"
 #include "validity_tls.h"
 
@@ -85,6 +86,104 @@ typedef enum {
   VALIDITY_CLOSE_NUM_STATES,
 } ValidityCloseState;
 
+/* Calibration SSM states (runs during open, after capture_setup) */
+typedef enum {
+  CALIB_BUILD_CMD = 0,
+  CALIB_SEND_CMD,
+  CALIB_SEND_CMD_RECV,
+  CALIB_READ_DATA,
+  CALIB_AVERAGE_FRAMES,
+  CALIB_PROCESS,
+  CALIB_LOOP_CHECK,
+  CALIB_BUILD_CLEAN_SLATE_CMD,
+  CALIB_CLEAN_SLATE_SEND,
+  CALIB_CLEAN_SLATE_RECV,
+  CALIB_CLEAN_SLATE_READ,
+  CALIB_SAVE_CLEAN_SLATE,
+  CALIB_DONE,
+  CALIB_NUM_STATES,
+} ValidityCalibState;
+
+/* Enrollment SSM states */
+typedef enum {
+  ENROLL_START = 0,
+  ENROLL_START_RECV,
+  ENROLL_LED_ON,
+  ENROLL_LED_ON_RECV,
+  ENROLL_BUILD_CAPTURE,
+  ENROLL_CAPTURE_SEND,
+  ENROLL_CAPTURE_RECV,
+  ENROLL_WAIT_FINGER,
+  ENROLL_WAIT_SCAN_COMPLETE,
+  ENROLL_UPDATE_START,
+  ENROLL_UPDATE_START_RECV,
+  ENROLL_DB_WRITE_ENABLE,
+  ENROLL_DB_WRITE_ENABLE_RECV,
+  ENROLL_APPEND_IMAGE,
+  ENROLL_APPEND_IMAGE_RECV,
+  ENROLL_CLEANUPS,
+  ENROLL_CLEANUPS_RECV,
+  ENROLL_UPDATE_END,
+  ENROLL_UPDATE_END_RECV,
+  ENROLL_LOOP_CHECK,
+  ENROLL_DB_WRITE_ENABLE2,
+  ENROLL_DB_WRITE_ENABLE2_RECV,
+  ENROLL_CREATE_USER,
+  ENROLL_CREATE_USER_RECV,
+  ENROLL_CREATE_FINGER,
+  ENROLL_CREATE_FINGER_RECV,
+  ENROLL_FINAL_CLEANUPS,
+  ENROLL_FINAL_CLEANUPS_RECV,
+  ENROLL_LED_OFF,
+  ENROLL_LED_OFF_RECV,
+  ENROLL_DONE,
+  ENROLL_NUM_STATES,
+} ValidityEnrollState;
+
+/* Verify/Identify SSM states */
+typedef enum {
+  VERIFY_LED_ON = 0,
+  VERIFY_LED_ON_RECV,
+  VERIFY_BUILD_CAPTURE,
+  VERIFY_CAPTURE_SEND,
+  VERIFY_CAPTURE_RECV,
+  VERIFY_WAIT_FINGER,
+  VERIFY_WAIT_SCAN_COMPLETE,
+  VERIFY_MATCH_START,
+  VERIFY_MATCH_START_RECV,
+  VERIFY_WAIT_MATCH_INT,
+  VERIFY_GET_RESULT,
+  VERIFY_GET_RESULT_RECV,
+  VERIFY_CLEANUP,
+  VERIFY_CLEANUP_RECV,
+  VERIFY_LED_OFF,
+  VERIFY_LED_OFF_RECV,
+  VERIFY_DONE,
+  VERIFY_NUM_STATES,
+} ValidityVerifyState;
+
+/* List prints SSM states */
+typedef enum {
+  LIST_GET_STORAGE = 0,
+  LIST_GET_STORAGE_RECV,
+  LIST_GET_USER,
+  LIST_GET_USER_RECV,
+  LIST_DONE,
+  LIST_NUM_STATES,
+} ValidityListState;
+
+/* Delete print SSM states */
+typedef enum {
+  DELETE_GET_STORAGE = 0,
+  DELETE_GET_STORAGE_RECV,
+  DELETE_LOOKUP_USER,
+  DELETE_LOOKUP_USER_RECV,
+  DELETE_DEL_RECORD,
+  DELETE_DEL_RECORD_RECV,
+  DELETE_DONE,
+  DELETE_NUM_STATES,
+} ValidityDeleteState;
+
 #define FPI_TYPE_DEVICE_VALIDITY (fpi_device_validity_get_type ())
 G_DECLARE_FINAL_TYPE (FpiDeviceValidity, fpi_device_validity,
                       FPI, DEVICE_VALIDITY, FpDevice)
@@ -109,14 +208,48 @@ struct _FpiDeviceValidity
   /* Firmware extension status */
   gboolean           fwext_loaded;
 
+  /* Calibration state */
+  gboolean           calibrated;
+  guint              calib_iteration;
+
+  /* Enrollment state */
+  guint32            enroll_key;
+  guint8            *enroll_template;
+  gsize              enroll_template_len;
+  guint              enroll_stage;
+
+  /* Verify/identify mode flag: TRUE = identify, FALSE = verify */
+  gboolean           identify_mode;
+
+  /* List prints state */
+  ValidityUserStorage list_storage;
+  guint              list_user_idx;
+
+  /* Delete state */
+  guint16            delete_storage_dbid;
+
   /* Command SSM: manages the send-cmd/recv-response cycle */
   FpiSsm            *cmd_ssm;
 
-  /* Open SSM: back-pointer for non-subsm child SSMs */
+  /* Parent SSM: back-pointer for non-subsm child SSMs */
   FpiSsm            *open_ssm;
 
   /* Pending response data stashed for higher-level SSM consumption */
   guint16            cmd_response_status;
   guint8            *cmd_response_data;
   gsize              cmd_response_len;
+
+  /* Bulk data buffer (EP 0x82 reads during capture/calibration) */
+  guint8            *bulk_data;
+  gsize              bulk_data_len;
 };
+
+/* Enrollment SSM (validity_enroll.c) */
+void validity_enroll (FpDevice *device);
+
+/* Verify/Identify SSMs (validity_verify.c) */
+void validity_verify (FpDevice *device);
+void validity_identify (FpDevice *device);
+void validity_list (FpDevice *device);
+void validity_delete (FpDevice *device);
+void validity_clear_storage (FpDevice *device);

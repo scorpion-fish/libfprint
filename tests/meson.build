@@ -383,6 +383,20 @@ if 'validity' in supported_drivers
             env: envs,
         )
     endif
+
+    # Validity DB operations unit tests
+    validity_db_test = executable('test-validity-db',
+        sources: 'test-validity-db.c',
+        dependencies: [ libfprint_private_dep ],
+        c_args: common_cflags,
+        link_with: libfprint_drivers,
+        install: false,
+    )
+    test('validity-db',
+        validity_db_test,
+        suite: ['unit-tests'],
+        env: envs,
+    )
 endif
 
 # Run udev rule generator with fatal warnings

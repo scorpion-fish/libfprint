@@ -729,6 +729,12 @@ dev_close (FpDevice *device)
   g_clear_pointer (&self->cmd_response_data, g_free);
   self->cmd_response_len = 0;
 
+  g_clear_pointer (&self->enroll_template, g_free);
+  self->enroll_template_len = 0;
+  g_clear_pointer (&self->bulk_data, g_free);
+  self->bulk_data_len = 0;
+  validity_user_storage_clear (&self->list_storage);
+
   validity_capture_state_clear (&self->capture);
   validity_sensor_state_clear (&self->sensor);
   validity_tls_free (&self->tls);
@@ -741,40 +747,12 @@ dev_close (FpDevice *device)
 }
 
 /* ================================================================
- * Enroll / Verify / Identify / Delete stubs
+ * Enroll / Verify / Identify / Delete / List
  * ================================================================
  *
- * These are stubs for Iteration 1. Real implementations come in
- * Iteration 5 (Flash/DB Management).
+ * Real implementations now in validity_enroll.c and validity_verify.c.
+ * These thin wrappers call the external SSM starters.
  */
-
-static void
-enroll (FpDevice *device)
-{
-  fpi_device_enroll_complete (device, NULL,
-                              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-}
-
-static void
-verify (FpDevice *device)
-{
-  fpi_device_verify_complete (device,
-                              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-}
-
-static void
-identify (FpDevice *device)
-{
-  fpi_device_identify_complete (device,
-                                fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-}
-
-static void
-delete_print (FpDevice *device)
-{
-  fpi_device_delete_complete (device,
-                              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-}
 
 static void
 cancel (FpDevice *device)
@@ -811,10 +789,12 @@ fpi_device_validity_class_init (FpiDeviceValidityClass *klass)
   dev_class->probe = dev_probe;
   dev_class->open = dev_open;
   dev_class->close = dev_close;
-  dev_class->enroll = enroll;
-  dev_class->verify = verify;
-  dev_class->identify = identify;
-  dev_class->delete = delete_print;
+  dev_class->enroll = validity_enroll;
+  dev_class->verify = validity_verify;
+  dev_class->identify = validity_identify;
+  dev_class->delete = validity_delete;
+  dev_class->list = validity_list;
+  dev_class->clear_storage = validity_clear_storage;
   dev_class->cancel = cancel;
 
   fpi_device_class_auto_initialize_features (dev_class);

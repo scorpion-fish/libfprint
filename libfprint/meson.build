@@ -159,7 +159,10 @@ driver_sources = {
           'drivers/validity/validity_tls.c',
           'drivers/validity/validity_fwext.c',
           'drivers/validity/validity_sensor.c',
-          'drivers/validity/validity_capture.c' ],
+          'drivers/validity/validity_capture.c',
+          'drivers/validity/validity_db.c',
+          'drivers/validity/validity_enroll.c',
+          'drivers/validity/validity_verify.c' ],
 }
 
 helper_sources = {
