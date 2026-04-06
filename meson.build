@@ -144,6 +144,7 @@ default_drivers = [
     'fpcmoc',
     'realtek',
     'focaltech_moc',
+    'samsung730b',
 ]
 
 spi_drivers = [

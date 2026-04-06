@@ -153,6 +153,8 @@ driver_sources = {
         [ 'drivers/realtek/realtek.c' ],
     'focaltech_moc' :
         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
+    'samsung730b' :
+        [ 'drivers/samsung730b.c' ],
 }
 
 helper_sources = {
