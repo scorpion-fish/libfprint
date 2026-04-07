@@ -349,10 +349,13 @@ validity_fwext_get_db_write_enable (guint16  vid,
  *
  * This SSM is started as a standalone child from the open sequence
  * when fwext_loaded == FALSE. It uses the subsm pattern:
- * SEND states call vcsfw_cmd_send(self, ssm, ..., NULL) with a
+ * SEND states call vcsfw_tls_cmd_send(self, ssm, ..., NULL) with a
  * NULL callback. The child SSM auto-advances the parent to the
  * RECV state on completion. RECV states read
  * self->cmd_response_status and self->cmd_response_data.
+ *
+ * All commands are sent via TLS because the sensor requires
+ * encrypted writes to flash partition 2.
  * ================================================================ */
 
 /* SSM data for the upload state machine */
@@ -390,7 +393,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
         validity_fwext_build_write_hw_reg32 (FWEXT_HW_REG_WRITE_ADDR,
                                              FWEXT_HW_REG_WRITE_VALUE,
                                              cmd, &cmd_len);
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
       }
       break;
 
@@ -413,7 +416,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
 
         validity_fwext_build_read_hw_reg32 (FWEXT_HW_REG_READ_ADDR,
                                             cmd, &cmd_len);
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
       }
       break;
 
@@ -501,7 +504,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
             return;
           }
 
-        vcsfw_cmd_send (self, ssm, dbe, dbe_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, dbe, dbe_len, NULL);
       }
       break;
 
@@ -539,7 +542,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
 
         ud->write_offset += chunk_size;
 
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
       }
       break;
 
@@ -560,7 +563,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       {
         guint8 cmd[] = { VCSFW_CMD_CLEANUP };
 
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
       }
       break;
 
@@ -602,7 +605,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
         fp_info ("FWEXT: Writing firmware signature (%d bytes)",
                  FWEXT_SIGNATURE_SIZE);
 
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
       }
       break;
 
@@ -623,7 +626,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       {
         guint8 cmd[] = { VCSFW_CMD_GET_FW_INFO, FWEXT_PARTITION };
 
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
       }
       break;
 
@@ -658,7 +661,7 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
 
         fp_info ("FWEXT: Rebooting sensor to activate new firmware");
 
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
       }
       break;
 

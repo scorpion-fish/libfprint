@@ -166,7 +166,9 @@ err_close:
  *   3) GET_FW_INFO (0x43 0x02) — check if fwext loaded
  *   4) Send init_hardcoded blob (per-device, via HAL)
  *   5) If no fwext: send init_hardcoded_clean_slate blob
- *   6) Upload firmware extension (if not loaded)
+ *   6) Pairing check
+ *   7) TLS handshake (works without fwext — uses partition 1 keys)
+ *   8) Upload firmware extension via TLS (if not loaded)
  */
 
 typedef enum {
@@ -180,16 +182,21 @@ typedef enum {
   OPEN_RECV_INIT_HARDCODED,
   OPEN_SEND_INIT_CLEAN_SLATE,
   OPEN_RECV_INIT_CLEAN_SLATE,
-  OPEN_UPLOAD_FWEXT,
   OPEN_PAIR,
   OPEN_TLS_READ_FLASH,
   OPEN_TLS_DERIVE_PSK,
   OPEN_TLS_HANDSHAKE,
+  OPEN_UPLOAD_FWEXT,
   OPEN_SENSOR_IDENTIFY,
   OPEN_SENSOR_IDENTIFY_RECV,
   OPEN_SENSOR_FACTORY_BITS,
   OPEN_SENSOR_FACTORY_BITS_RECV,
   OPEN_CAPTURE_SETUP,
+  OPEN_CALIBRATE_BUILD,
+  OPEN_CALIBRATE_SEND,
+  OPEN_CALIBRATE_SEND_RECV,
+  OPEN_CALIBRATE_READ_DATA,
+  OPEN_CALIBRATE_LOOP,
   OPEN_DONE,
   OPEN_NUM_STATES,
 } ValidityOpenSsmState;
@@ -296,21 +303,29 @@ pair_ssm_done (FpiSsm   *ssm,
 
   if (error)
     {
-      /* Check if the pairing caused a reboot — same pattern as fwext upload */
-      if (g_error_matches (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_REMOVED))
+      /* After reboot, USB transfers fail — this is expected */
+      if (self->pair_state.reboot_pending)
+        {
+          fp_info ("Device rebooting after pairing (USB error expected)");
+          g_clear_error (&error);
+        }
+      else if (g_error_matches (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_REMOVED))
         {
           fp_info ("Device rebooting after pairing");
           fpi_ssm_mark_failed (self->open_ssm, error);
           return;
         }
-
-      fp_warn ("Pairing failed: %s — continuing (device may not work)",
-               error->message);
-      g_clear_error (&error);
+      else
+        {
+          fp_warn ("Pairing failed: %s — continuing (device may not work)",
+                   error->message);
+          g_clear_error (&error);
+        }
     }
 
-  /* Check if pairing caused a reboot (PAIR_REBOOT_RECV was reached) */
-  if (self->pair_state.priv_blob != NULL)
+  /* Check if pairing caused a reboot */
+  if (self->pair_state.priv_blob != NULL ||
+      self->pair_state.reboot_pending)
     {
       /* Pairing was performed and device is rebooting.
        * Signal to fprintd to retry the open. */
@@ -343,6 +358,29 @@ tls_handshake_ssm_done (FpiSsm   *ssm,
     }
 
   fpi_ssm_next_state (self->open_ssm);
+}
+
+/* Callback for calibration EP 0x82 bulk read — saves data for processing */
+static void
+calib_bulk_read_cb (FpiUsbTransfer *transfer,
+                    FpDevice       *dev,
+                    gpointer        user_data,
+                    GError         *error)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+  if (error)
+    {
+      fpi_ssm_mark_failed (transfer->ssm, error);
+      return;
+    }
+
+  /* Save the raw calibration data for processing in the next state */
+  g_clear_pointer (&self->bulk_data, g_free);
+  self->bulk_data = g_memdup2 (transfer->buffer, transfer->actual_length);
+  self->bulk_data_len = transfer->actual_length;
+
+  fpi_ssm_next_state (transfer->ssm);
 }
 
 static void
@@ -534,7 +572,17 @@ open_run_state (FpiSsm   *ssm,
             return;
           }
 
-        fp_info ("Firmware extension not loaded — starting upload");
+        /* Fwext upload requires a TLS session (flash writes need TLS).
+         * If TLS handshake failed/skipped, we can't upload. */
+        if (!self->tls.secure_rx)
+          {
+            fp_warn ("No TLS session — cannot upload firmware extension "
+                     "(device may need pairing first)");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        fp_info ("Firmware extension not loaded — starting upload via TLS");
 
         self->open_ssm = ssm;
         FpiSsm *fwext_ssm = validity_fwext_upload_ssm_new (dev);
@@ -550,14 +598,6 @@ open_run_state (FpiSsm   *ssm,
         if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
           {
             fp_dbg ("Emulation mode — skipping pairing check");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        /* Without fwext, no flash commands work */
-        if (!self->fwext_loaded)
-          {
-            fp_info ("No firmware extension — skipping pairing check");
             fpi_ssm_next_state (ssm);
             return;
           }
@@ -582,17 +622,8 @@ open_run_state (FpiSsm   *ssm,
             return;
           }
 
-        /* Without fwext, flash partition isn't accessible */
-        if (!self->fwext_loaded)
-          {
-            fp_info ("No firmware extension — skipping TLS "
-                     "(device needs pairing or fwext upload)");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
         /* Read flash partition 1 to get TLS keys.
-         * Uses standalone SSM (not subsm) so failure is non-fatal. */
+         * TLS works independently of fwext (partition 2). */
         self->open_ssm = ssm;
         FpiSsm *flash_ssm = fpi_ssm_new (dev,
                                           validity_tls_flash_read_run_state,
@@ -698,6 +729,14 @@ open_run_state (FpiSsm   *ssm,
             fpi_ssm_jump_to_state (ssm, OPEN_DONE);
             return;
           }
+
+        {
+          GString *hex = g_string_new ("identify_sensor raw: ");
+          for (gsize i = 0; i < self->cmd_response_len; i++)
+            g_string_append_printf (hex, "%02x ", self->cmd_response_data[i]);
+          fp_dbg ("%s", hex->str);
+          g_string_free (hex, TRUE);
+        }
 
         if (!validity_sensor_parse_identify (self->cmd_response_data,
                                              self->cmd_response_len,
@@ -832,6 +871,156 @@ open_run_state (FpiSsm   *ssm,
           }
 
         fpi_ssm_next_state (ssm);
+      }
+      break;
+
+    case OPEN_CALIBRATE_BUILD:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        /* Run calibration captures to establish sensor finger-detect baseline.
+         * PY: sensor.calibrate() — 3 iterations of CALIBRATE capture.
+         * Without this, chunk 0x26 (Finger Detect) always triggers. */
+        if (!self->sensor.type_info ||
+            self->capture.bytes_per_line == 0)
+          {
+            fp_info ("No capture state — skipping calibration");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        self->calib_iteration = 0;
+        g_clear_pointer (&self->capture.calib_data, g_free);
+        self->capture.calib_data_len = 0;
+
+        fp_info ("Starting sensor calibration (%u iterations)",
+                 self->capture.calibration_iterations);
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
+    case OPEN_CALIBRATE_SEND:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+        gsize cmd_len;
+        guint8 *cmd;
+
+        cmd = validity_capture_build_cmd_02 (&self->capture,
+                                             self->sensor.type_info,
+                                             VALIDITY_CAPTURE_CALIBRATE,
+                                             &cmd_len);
+        if (!cmd)
+          {
+            fp_warn ("Failed to build calibration capture command");
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        fp_dbg ("Calibration iteration %u/%u",
+                self->calib_iteration + 1,
+                self->capture.calibration_iterations);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        g_free (cmd);
+      }
+      break;
+
+    case OPEN_CALIBRATE_SEND_RECV:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        if (self->cmd_response_status != VCSFW_STATUS_OK)
+          {
+            fp_warn ("Calibration capture failed: status=0x%04x",
+                     self->cmd_response_status);
+            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+            return;
+          }
+
+        /* Read calibration data from EP 0x82.
+         * PY: usb.read_82() — reads all bulk data from the sensor. */
+        {
+          gsize expected_size = (gsize)(self->capture.calibration_frames *
+                                        self->capture.lines_per_frame + 1) *
+                                        self->capture.bytes_per_line;
+          FpiUsbTransfer *xfer = fpi_usb_transfer_new (dev);
+
+          fp_dbg ("Reading calibration data: %zu bytes from EP 0x82",
+                  expected_size);
+          xfer->ssm = ssm;
+          fpi_usb_transfer_fill_bulk (xfer, VALIDITY_EP_DATA_IN,
+                                      expected_size);
+          fpi_usb_transfer_submit (xfer, 5000, NULL,
+                                   calib_bulk_read_cb, NULL);
+        }
+      }
+      break;
+
+    case OPEN_CALIBRATE_READ_DATA:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        if (self->bulk_data && self->bulk_data_len > 0)
+          {
+            /* Average the raw calibration frames */
+            gsize averaged_len = 0;
+            guint8 *averaged = validity_capture_average_frames (
+              self->bulk_data,
+              self->bulk_data_len,
+              self->capture.lines_per_frame,
+              self->capture.bytes_per_line,
+              self->sensor.type_info->lines_per_calibration_data,
+              self->capture.calibration_frames,
+              &averaged_len);
+
+            if (averaged && averaged_len > 0)
+              {
+                /* Process calibration: scale and accumulate into calib_data */
+                validity_capture_process_calibration (
+                  &self->capture.calib_data,
+                  &self->capture.calib_data_len,
+                  averaged,
+                  averaged_len,
+                  self->capture.bytes_per_line);
+
+                fp_dbg ("Calibration iteration %u complete: "
+                        "averaged %zu bytes, calib_data %zu bytes",
+                        self->calib_iteration + 1,
+                        averaged_len,
+                        self->capture.calib_data_len);
+                g_free (averaged);
+              }
+            else
+              {
+                fp_dbg ("Calibration iteration %u: averaging failed",
+                        self->calib_iteration + 1);
+                g_free (averaged);
+              }
+
+            g_clear_pointer (&self->bulk_data, g_free);
+            self->bulk_data_len = 0;
+          }
+        else
+          {
+            fp_dbg ("Calibration iteration %u: no bulk data",
+                    self->calib_iteration + 1);
+          }
+
+        fpi_ssm_next_state (ssm);
+      }
+      break;
+
+    case OPEN_CALIBRATE_LOOP:
+      {
+        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
+
+        self->calib_iteration++;
+        if (self->calib_iteration < self->capture.calibration_iterations)
+          fpi_ssm_jump_to_state (ssm, OPEN_CALIBRATE_SEND);
+        else
+          {
+            fp_info ("Sensor calibration complete");
+            fpi_ssm_next_state (ssm);
+          }
       }
       break;
 

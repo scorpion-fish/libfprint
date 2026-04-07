@@ -663,13 +663,101 @@ validity_pair_run_state (FpiSsm   *ssm,
 
         if (ps->num_partitions > 0)
           {
-            fp_info ("Flash has %u partitions — pairing not needed",
+            fp_info ("Flash has %u partitions — verifying TLS keys",
                      ps->num_partitions);
-            fpi_ssm_jump_to_state (ssm, PAIR_DONE);
+            /* Read flash partition 1 to check if TLS keys exist.
+             * If they do, pairing is complete. If not, we re-pair. */
+            fpi_ssm_next_state (ssm);
             return;
           }
 
         fp_info ("Flash has 0 partitions — device needs pairing");
+
+        /* Look up device descriptor */
+        ps->dev_desc = validity_hal_device_lookup (self->dev_type);
+        if (!ps->dev_desc)
+          {
+            fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
+            fpi_ssm_mark_failed (ssm,
+              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+            return;
+          }
+
+        /* No partitions — skip TLS verify, go straight to pairing */
+        fpi_ssm_jump_to_state (ssm, PAIR_SEND_RESET_BLOB);
+      }
+      break;
+
+    case PAIR_VERIFY_TLS_SEND:
+      {
+        /* Read flash partition 1 (TLS cert store) to verify keys exist */
+        guint8 cmd[13];
+        cmd[0] = VCSFW_CMD_READ_FLASH;
+        cmd[1] = 0x01;           /* partition */
+        cmd[2] = 0x01;           /* access flag */
+        FP_WRITE_UINT16_LE (&cmd[3], 0x0000);
+        FP_WRITE_UINT32_LE (&cmd[5], 0x0000);
+        FP_WRITE_UINT32_LE (&cmd[9], 0x1000);
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case PAIR_VERIFY_TLS_RECV:
+      {
+        /* Check if TLS flash has valid key data */
+        gboolean have_keys = FALSE;
+
+        if (self->cmd_response_status == VCSFW_STATUS_OK &&
+            self->cmd_response_data && self->cmd_response_len > 6)
+          {
+            guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+            const guint8 *flash_data = self->cmd_response_data + 6;
+            gsize flash_avail = self->cmd_response_len - 6;
+
+            if (flash_sz > flash_avail)
+              flash_sz = flash_avail;
+
+            /* Quick check: scan for block IDs 3 (cert), 4 (privkey), 6 (ecdh) */
+            const guint8 *pos = flash_data;
+            gsize remaining = flash_sz;
+            gboolean found_priv = FALSE, found_ecdh = FALSE, found_cert = FALSE;
+
+            while (remaining >= 36)  /* header(4) + hash(32) */
+              {
+                guint16 block_id = FP_READ_UINT16_LE (pos);
+                guint16 block_size = FP_READ_UINT16_LE (pos + 2);
+
+                if (block_id == 0xFFFF)
+                  break;
+
+                pos += 36;   /* skip header + hash */
+                remaining -= 36;
+
+                if (block_size > remaining)
+                  break;
+
+                if (block_id == 4)
+                  found_priv = TRUE;
+                if (block_id == 6)
+                  found_ecdh = TRUE;
+                if (block_id == 3)
+                  found_cert = TRUE;
+
+                pos += block_size;
+                remaining -= block_size;
+              }
+
+            have_keys = found_priv && found_ecdh && found_cert;
+          }
+
+        if (have_keys)
+          {
+            fp_info ("TLS keys verified on flash — pairing not needed");
+            fpi_ssm_jump_to_state (ssm, PAIR_DONE);
+            return;
+          }
+
+        fp_info ("TLS keys missing from flash — starting pairing");
 
         /* Look up device descriptor */
         ps->dev_desc = validity_hal_device_lookup (self->dev_type);
@@ -788,6 +876,16 @@ validity_pair_run_state (FpiSsm   *ssm,
 
     case PAIR_PARTITION_FLASH_RECV:
       {
+        if (self->cmd_response_status == 0x0404)
+          {
+            /* 0x0404 = partitions already exist (half-initialized device).
+             * Factory reset will wipe flash, then reboot. Next device open
+             * will start with a clean slate and full pairing will succeed. */
+            fp_info ("Flash already partitioned (0x0404) — factory reset needed");
+            fpi_ssm_next_state (ssm);
+            return;
+          }
+
         if (self->cmd_response_status != VCSFW_STATUS_OK)
           {
             fp_warn ("partition_flash failed: status=0x%04x",
@@ -810,7 +908,32 @@ validity_pair_run_state (FpiSsm   *ssm,
               }
           }
 
-        fpi_ssm_next_state (ssm);
+        /* Skip factory reset states — go straight to CMD50 */
+        fpi_ssm_jump_to_state (ssm, PAIR_CMD50_SEND);
+      }
+      break;
+
+    case PAIR_FACTORY_RESET_SEND:
+      {
+        /* CMD 0x10 + 0x61 zero bytes: wipes flash partition table.
+         * python-validity: usb.cmd(b'\x10' + b'\0' * 0x61) */
+        guint8 cmd[98];
+        memset (cmd, 0, sizeof (cmd));
+        cmd[0] = 0x10;
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case PAIR_FACTORY_RESET_RECV:
+      {
+        if (self->cmd_response_status != VCSFW_STATUS_OK)
+          fp_warn ("Factory reset cmd 0x10 status=0x%04x",
+                   self->cmd_response_status);
+        else
+          fp_info ("Factory reset complete — rebooting sensor");
+
+        /* Reboot; next device open will pair from clean state */
+        fpi_ssm_jump_to_state (ssm, PAIR_REBOOT_SEND);
       }
       break;
 
@@ -963,6 +1086,12 @@ validity_pair_run_state (FpiSsm   *ssm,
             self->tls.tls_cert_len = ps->server_cert_len;
           }
 
+        /* Set priv_key — the TLS handshake needs the actual EC private key
+         * (EVP_PKEY*) to sign cert_verify. We have it as ps->client_key. */
+        if (self->tls.priv_key)
+          EVP_PKEY_free (self->tls.priv_key);
+        self->tls.priv_key = EVP_PKEY_dup (ps->client_key);
+
         OPENSSL_cleanse (priv_le, sizeof (priv_le));
         OPENSSL_cleanse (priv_be, sizeof (priv_be));
 
@@ -997,8 +1126,10 @@ validity_pair_run_state (FpiSsm   *ssm,
 
     case PAIR_TLS_HANDSHAKE:
       {
-        /* Establish TLS session — python-validity: tls.open() */
-        self->open_ssm = ssm;  /* for handshake callback */
+        /* Establish TLS session — python-validity: tls.open()
+         * Uses subsm: tls_ssm completion/failure propagates to pair SSM.
+         * NOTE: do NOT overwrite self->open_ssm here — it must remain
+         * pointing to the open SSM for pair_ssm_done to work. */
         FpiSsm *tls_ssm = fpi_ssm_new (dev,
                                         validity_tls_handshake_run_state,
                                         TLS_HS_NUM_STATES);
@@ -1156,9 +1287,11 @@ validity_pair_run_state (FpiSsm   *ssm,
 
     case PAIR_REBOOT_SEND:
       {
-        /* Reboot: 0x05 0x02 0x00 (python-validity: tls.cmd(unhex('050200'))) */
+        /* Reboot: 0x05 0x02 0x00 (python-validity: tls.cmd(unhex('050200')))
+         * Use raw USB — TLS may not be established (factory reset path). */
         guint8 cmd[] = { VCSFW_CMD_REBOOT, 0x02, 0x00 };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        ps->reboot_pending = TRUE;
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
       }
       break;
 

@@ -34,9 +34,10 @@
  * Values match python-validity CaptureMode enum.
  * ================================================================ */
 typedef enum {
-  VALIDITY_CAPTURE_CALIBRATE = 1,
-  VALIDITY_CAPTURE_IDENTIFY  = 2,
-  VALIDITY_CAPTURE_ENROLL    = 3,
+  VALIDITY_CAPTURE_CALIBRATE       = 1,
+  VALIDITY_CAPTURE_IDENTIFY        = 2,
+  VALIDITY_CAPTURE_ENROLL          = 3,
+  VALIDITY_CAPTURE_ENROLL_IDENTIFY = 4,  /* IDENTIFY chunk (0x4e) + ENROLL recon (0x23) */
 } ValidityCaptureMode;
 
 /* ================================================================

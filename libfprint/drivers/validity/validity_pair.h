@@ -66,6 +66,9 @@ typedef struct
 
   /* Flash erase progress counter */
   guint erase_step;
+
+  /* Set TRUE when reboot command has been sent (normal pairing or factory reset) */
+  gboolean reboot_pending;
 } ValidityPairState;
 
 /* Partition entry serialized format: 12 bytes data + 4 zero + 32 SHA-256 = 48 */
@@ -239,11 +242,15 @@ typedef enum {
   PAIR_GET_FLASH_INFO = 0,
   PAIR_GET_FLASH_INFO_RECV,
   PAIR_CHECK_NEEDED,
+  PAIR_VERIFY_TLS_SEND,
+  PAIR_VERIFY_TLS_RECV,
   PAIR_SEND_RESET_BLOB,
   PAIR_SEND_RESET_BLOB_RECV,
   PAIR_GENERATE_KEYS,
   PAIR_PARTITION_FLASH_SEND,
   PAIR_PARTITION_FLASH_RECV,
+  PAIR_FACTORY_RESET_SEND,
+  PAIR_FACTORY_RESET_RECV,
   PAIR_CMD50_SEND,
   PAIR_CMD50_RECV,
   PAIR_CMD50_PROCESS,

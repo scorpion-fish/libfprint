@@ -226,6 +226,16 @@ tls_cmd_receive_cb (FpiUsbTransfer *transfer,
     }
 
   /* Decrypt TLS app data response */
+  {
+    GString *hex = g_string_new ("VCSFW TLS raw response: ");
+    for (gsize i = 0; i < MIN ((gsize) transfer->actual_length, (gsize) 40); i++)
+      g_string_append_printf (hex, "%02x ", transfer->buffer[i]);
+    if (transfer->actual_length > 40)
+      g_string_append_printf (hex, "... (%" G_GSSIZE_FORMAT " total)",
+                              transfer->actual_length);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
   gsize decrypted_len;
   guint8 *decrypted = validity_tls_unwrap_response (
     &self->tls,
@@ -304,8 +314,9 @@ vcsfw_tls_cmd_run_state (FpiSsm   *ssm,
                                                       cmd_data->cmd_len,
                                                       &wrapped_len);
 
-        /* Build USB payload: 0x44000000 prefix + TLS record */
-        gsize usb_len = 4 + wrapped_len;
+        /* Build USB payload: TLS record directly (no 0x44000000 prefix
+         * for post-handshake app data, per python-validity) */
+        gsize usb_len = wrapped_len;
 
         fp_dbg ("VCSFW TLS send cmd 0x%02x, plaintext=%" G_GSIZE_FORMAT
                 ", wire=%" G_GSIZE_FORMAT,
@@ -314,11 +325,7 @@ vcsfw_tls_cmd_run_state (FpiSsm   *ssm,
         transfer = fpi_usb_transfer_new (dev);
         transfer->short_is_error = TRUE;
         fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, usb_len);
-        transfer->buffer[0] = 0x44;
-        transfer->buffer[1] = 0x00;
-        transfer->buffer[2] = 0x00;
-        transfer->buffer[3] = 0x00;
-        memcpy (transfer->buffer + 4, wrapped, wrapped_len);
+        memcpy (transfer->buffer, wrapped, wrapped_len);
         g_free (wrapped);
 
         transfer->ssm = ssm;

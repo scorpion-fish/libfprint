@@ -62,9 +62,9 @@ static const guint8 fw_pubkey_x[32] = {
 
 static const guint8 fw_pubkey_y[32] = {
   0x94, 0xca, 0xa6, 0x21, 0x47, 0xa8, 0x61, 0xf7,
-  0x8d, 0x94, 0x93, 0x23, 0x8b, 0x58, 0x3c, 0x24,
-  0x86, 0xa8, 0x07, 0x4d, 0xf4, 0xd5, 0x8b, 0xef,
-  0x6e, 0x0d, 0xc5, 0xbe, 0xb6, 0xf8, 0x38, 0xa8
+  0x8d, 0x94, 0x93, 0x23, 0x8b, 0xc5, 0x43, 0x62,
+  0x88, 0x7a, 0xd0, 0xf4, 0xd5, 0x8b, 0xef, 0x6e,
+  0x0d, 0xc5, 0xbe, 0xb6, 0xf8, 0x38, 0x55, 0xa8
 };
 
 /* ================================================================
@@ -701,16 +701,37 @@ handle_priv_block (ValidityTlsState *tls,
   for (gsize i = 0; i < TLS_EC_COORD_SIZE; i++)
     d_be[i] = d_le[TLS_EC_COORD_SIZE - 1 - i];
 
+  {
+    GString *hex = g_string_new ("TLS priv d(BE): ");
+    for (gsize i = 0; i < TLS_EC_COORD_SIZE; i++)
+      g_string_append_printf (hex, "%02x", d_be[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
   BIGNUM *d_bn = BN_bin2bn (d_be, TLS_EC_COORD_SIZE, NULL);
+
+  /* Derive public key Q = d * G on P-256 */
+  EC_GROUP *group = EC_GROUP_new_by_curve_name (NID_X9_62_prime256v1);
+  EC_POINT *pub_pt = EC_POINT_new (group);
+  EC_POINT_mul (group, pub_pt, d_bn, NULL, NULL, NULL);
+
+  guint8 pub_uncompressed[1 + 2 * TLS_EC_COORD_SIZE]; /* 0x04 || x || y */
+  size_t pt_len = EC_POINT_point2oct (group, pub_pt,
+                                      POINT_CONVERSION_UNCOMPRESSED,
+                                      pub_uncompressed,
+                                      sizeof (pub_uncompressed), NULL);
+  EC_POINT_free (pub_pt);
+  EC_GROUP_free (group);
 
   EVP_PKEY *pkey = NULL;
   OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new ();
   OSSL_PARAM_BLD_push_utf8_string (bld, OSSL_PKEY_PARAM_GROUP_NAME,
                                    "prime256v1", 0);
   OSSL_PARAM_BLD_push_BN (bld, OSSL_PKEY_PARAM_PRIV_KEY, d_bn);
+  OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
+                                    pub_uncompressed, pt_len);
 
-  /* We need to derive the public key from d. Use EVP_PKEY_fromdata with
-   * just the private key — OpenSSL 3.x can derive the public key. */
   OSSL_PARAM *params = OSSL_PARAM_BLD_to_param (bld);
   EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL);
   EVP_PKEY_fromdata_init (pctx);
@@ -805,7 +826,7 @@ handle_ecdh_block (ValidityTlsState *tls,
       return FALSE;
     }
 
-  /* Note: fw_pubkey_x/y are already big-endian in our constants */
+  /* Note: fw_pubkey_x/y are stored as little-endian, like ECDH blob coords */
 
   /* Verify: fwpub.verify(signature, key_blob, ECDSA(SHA256)) */
   EVP_MD_CTX *md_ctx = EVP_MD_CTX_new ();
@@ -964,6 +985,17 @@ hs_append_msg (GByteArray *buf, GChecksum *hash,
   /* Update handshake hash */
   g_checksum_update (hash, hdr, 4);
   g_checksum_update (hash, body, body_len);
+
+  {
+    static const char *names[] = {
+      [0x01] = "ClientHello", [0x02] = "ServerHello",
+      [0x0b] = "Certificate", [0x0d] = "CertRequest",
+      [0x0e] = "ServerHelloDone", [0x10] = "ClientKEX",
+      [0x0f] = "CertVerify", [0x14] = "Finished"
+    };
+    const char *n = (type < 0x15 && names[type]) ? names[type] : "unknown";
+    fp_dbg ("hs_hash UPDATE %s (type=0x%02x, %zu bytes fed)", n, type, 4 + body_len);
+  }
 }
 
 /* Build ClientHello */
@@ -1002,9 +1034,9 @@ validity_tls_build_client_hello (ValidityTlsState *tls, gsize *out_len)
   };
   g_byte_array_append (hello, suites, sizeof (suites));
 
-  /* compression (none) */
-  guint8 comp[] = { 0x01, 0x00 };
-  g_byte_array_append (hello, comp, 2);
+  /* compression (none — python-validity sends length=0, no methods) */
+  guint8 comp[] = { 0x00 };
+  g_byte_array_append (hello, comp, 1);
 
   /* extensions */
   guint8 ext_truncated_hmac[] = {
@@ -1099,6 +1131,19 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
 
               /* Update handshake hash */
               g_checksum_update (tls->handshake_hash, hs_pos, 4 + hs_len);
+
+              {
+                static const char *names[] = {
+                  [0x01] = "ClientHello", [0x02] = "ServerHello",
+                  [0x0b] = "Certificate", [0x0d] = "CertRequest",
+                  [0x0e] = "ServerHelloDone", [0x10] = "ClientKEX",
+                  [0x0f] = "CertVerify", [0x14] = "Finished"
+                };
+                const char *n = (hs_type < 0x15 && names[hs_type]) ? names[hs_type] : "unknown";
+                fp_dbg ("hs_hash UPDATE(srv) %s (type=0x%02x, %u bytes fed, first4: %02x%02x%02x%02x)",
+                        n, hs_type, (unsigned) (4 + hs_len),
+                        hs_pos[0], hs_pos[1], hs_pos[2], hs_pos[3]);
+              }
 
               switch (hs_type)
                 {
@@ -1216,8 +1261,35 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   EVP_PKEY_derive (derive_ctx, NULL, &pms_len);
   EVP_PKEY_derive (derive_ctx, pre_master_secret, &pms_len);
   EVP_PKEY_CTX_free (derive_ctx);
+  {
+    GString *hex = g_string_new ("TLS pms: ");
+    for (gsize i = 0; i < pms_len; i++)
+      g_string_append_printf (hex, "%02x", pre_master_secret[i]);
+    g_string_append_printf (hex, " (len=%zu)", pms_len);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
 
   /* ---- Derive master_secret and key_block ---- */
+  {
+    GString *hex = g_string_new ("TLS server_random: ");
+    for (gsize i = 0; i < TLS_RANDOM_SIZE; i++)
+      g_string_append_printf (hex, "%02x", tls->server_random[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+  {
+    GChecksum *hc = g_checksum_copy (tls->handshake_hash);
+    guint8 hd[32]; gsize hl = 32;
+    g_checksum_get_digest (hc, hd, &hl);
+    g_checksum_free (hc);
+    GString *hex = g_string_new ("TLS hash after srv: ");
+    for (gsize i = 0; i < 32; i++)
+      g_string_append_printf (hex, "%02x", hd[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
   guint8 seed[2 * TLS_RANDOM_SIZE];
   memcpy (seed, tls->client_random, TLS_RANDOM_SIZE);
   memcpy (seed + TLS_RANDOM_SIZE, tls->server_random, TLS_RANDOM_SIZE);
@@ -1243,6 +1315,17 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   memcpy (tls->encryption_key, key_block + 0x40, TLS_AES_KEY_SIZE);
   memcpy (tls->decryption_key, key_block + 0x60, TLS_AES_KEY_SIZE);
 
+  {
+    GString *hex = g_string_new ("TLS sign_key: ");
+    for (gsize i = 0; i < 8; i++)
+      g_string_append_printf (hex, "%02x", tls->sign_key[i]);
+    g_string_append_printf (hex, "... enc_key: ");
+    for (gsize i = 0; i < 8; i++)
+      g_string_append_printf (hex, "%02x", tls->encryption_key[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
   OPENSSL_cleanse (pre_master_secret, sizeof (pre_master_secret));
   OPENSSL_cleanse (key_block, sizeof (key_block));
 
@@ -1251,6 +1334,16 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
 
   /* 1. Certificate (type 0x0B) */
   {
+    fp_dbg ("TLS cert_len=%zu, cert first 20 bytes:", tls->tls_cert_len);
+    {
+      GString *hex = g_string_new ("  cert: ");
+      gsize dump_len = MIN (tls->tls_cert_len, 40);
+      for (gsize i = 0; i < dump_len; i++)
+        g_string_append_printf (hex, "%02x", tls->tls_cert[i]);
+      fp_dbg ("%s", hex->str);
+      g_string_free (hex, TRUE);
+    }
+
     GByteArray *cert_body = g_byte_array_new ();
     guint8 cert_prefix[] = { 0xac, 0x16 };
     g_byte_array_append (cert_body, cert_prefix, 2);
@@ -1274,6 +1367,17 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     hs_append_msg (hs_msgs, tls->handshake_hash,
                    TLS_HS_CERTIFICATE, wrapped2->data, wrapped2->len);
     g_byte_array_free (wrapped2, TRUE);
+    {
+      GChecksum *hc = g_checksum_copy (tls->handshake_hash);
+      guint8 hd[32]; gsize hl = 32;
+      g_checksum_get_digest (hc, hd, &hl);
+      g_checksum_free (hc);
+      GString *hex = g_string_new ("TLS hash after cert: ");
+      for (gsize i = 0; i < 32; i++)
+        g_string_append_printf (hex, "%02x", hd[i]);
+      fp_dbg ("%s", hex->str);
+      g_string_free (hex, TRUE);
+    }
   }
 
   /* 2. ClientKeyExchange (type 0x10) */
@@ -1281,19 +1385,34 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     guint8 pubpoint[65]; /* 0x04 + 32 + 32 */
     get_ec_pubpoint_bytes (tls->session_key, pubpoint, sizeof (pubpoint));
 
-    /* python-validity sends: 0x04 || x_le || y_le
-     * OpenSSL gives us: 0x04 || x_be || y_be
-     * We need to reverse each coordinate to little-endian */
-    guint8 kex_body[65];
-    kex_body[0] = 0x04;
-    for (gsize i = 0; i < 32; i++)
-      {
-        kex_body[1 + i] = pubpoint[32 - i];       /* x: reverse BE to LE */
-        kex_body[33 + i] = pubpoint[64 - i];      /* y: reverse BE to LE */
-      }
+    /* python-validity sends: 0x04 || to_bytes(x)[::-1] || to_bytes(y)[::-1]
+     * to_bytes() returns LE, [::-1] converts back to BE.
+     * So python-validity sends BE coordinates.
+     * OpenSSL gives us: 0x04 || x_be || y_be — already correct! */
+    guint8 *kex_body = pubpoint;  /* Use as-is, it's already BE */
+    gsize kex_body_len = 65;
+
+    {
+      GString *hex = g_string_new ("TLS kex_body: ");
+      for (gsize i = 0; i < 65; i++)
+        g_string_append_printf (hex, "%02x", kex_body[i]);
+      fp_dbg ("%s", hex->str);
+      g_string_free (hex, TRUE);
+    }
 
     hs_append_msg (hs_msgs, tls->handshake_hash,
-                   TLS_HS_CLIENT_KEY_EXCHANGE, kex_body, sizeof (kex_body));
+                   TLS_HS_CLIENT_KEY_EXCHANGE, kex_body, kex_body_len);
+    {
+      GChecksum *hc = g_checksum_copy (tls->handshake_hash);
+      guint8 hd[32]; gsize hl = 32;
+      g_checksum_get_digest (hc, hd, &hl);
+      g_checksum_free (hc);
+      GString *hex = g_string_new ("TLS hash after kex: ");
+      for (gsize i = 0; i < 32; i++)
+        g_string_append_printf (hex, "%02x", hd[i]);
+      fp_dbg ("%s", hex->str);
+      g_string_free (hex, TRUE);
+    }
   }
 
   /* 3. CertificateVerify (type 0x0F) */
@@ -1305,12 +1424,15 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     g_checksum_get_digest (hash_copy, hs_hash, &hash_len);
     g_checksum_free (hash_copy);
 
-    /* ECDSA sign with preshared hash (Prehashed) */
-    EVP_MD_CTX *md_ctx = EVP_MD_CTX_new ();
-    EVP_PKEY_CTX *sign_pctx = NULL;
-    EVP_DigestSignInit (md_ctx, &sign_pctx, NULL, NULL, tls->priv_key);
+    {
+      GString *hex = g_string_new ("TLS hs_hash for CertVerify: ");
+      for (gsize i = 0; i < 32; i++)
+        g_string_append_printf (hex, "%02x", hs_hash[i]);
+      fp_dbg ("%s", hex->str);
+      g_string_free (hex, TRUE);
+    }
 
-    /* We're signing a pre-hashed value, so use raw ECDSA */
+    /* ECDSA sign pre-hashed value */
     size_t sig_len = 0;
     EVP_PKEY_CTX *raw_ctx = EVP_PKEY_CTX_new (tls->priv_key, NULL);
     EVP_PKEY_sign_init (raw_ctx);
@@ -1319,7 +1441,15 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     EVP_PKEY_sign (raw_ctx, signature, &sig_len, hs_hash, 32);
     EVP_PKEY_CTX_free (raw_ctx);
 
-    EVP_MD_CTX_free (md_ctx);
+    /* Self-verify the CertVerify signature */
+    {
+      EVP_PKEY_CTX *vfy_ctx = EVP_PKEY_CTX_new (tls->priv_key, NULL);
+      EVP_PKEY_verify_init (vfy_ctx);
+      int vrc = EVP_PKEY_verify (vfy_ctx, signature, sig_len, hs_hash, 32);
+      fp_dbg ("TLS CertVerify self-verify: %s (rc=%d, sig_len=%zu)",
+              vrc == 1 ? "OK" : "FAILED", vrc, sig_len);
+      EVP_PKEY_CTX_free (vfy_ctx);
+    }
 
     hs_append_msg (hs_msgs, tls->handshake_hash,
                    TLS_HS_CERT_VERIFY, signature, sig_len);
@@ -1362,6 +1492,17 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
                     vd_seed, vd_seed_len,
                     verify_data, TLS_VERIFY_DATA_SIZE);
 
+  {
+    GString *hex = g_string_new ("TLS Finished hs_hash: ");
+    for (gsize i = 0; i < 32; i++)
+      g_string_append_printf (hex, "%02x", hs_hash[i]);
+    g_string_append_printf (hex, " verify_data: ");
+    for (gsize i = 0; i < TLS_VERIFY_DATA_SIZE; i++)
+      g_string_append_printf (hex, "%02x", verify_data[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
   /* Build Finished handshake message: type(1) || 3-byte-len || verify_data */
   guint8 fin_msg[4 + TLS_VERIFY_DATA_SIZE];
   fin_msg[0] = TLS_HS_FINISHED;
@@ -1370,8 +1511,10 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   fin_msg[3] = TLS_VERIFY_DATA_SIZE;
   memcpy (fin_msg + 4, verify_data, TLS_VERIFY_DATA_SIZE);
 
-  /* Update handshake hash with the Finished message we're sending */
-  g_checksum_update (tls->handshake_hash, fin_msg, sizeof (fin_msg));
+  /* NOTE: Do NOT update handshake hash with client Finished.
+   * python-validity's make_finish() doesn't call update_neg(), and the
+   * device's server Finished verify_data is computed WITHOUT including
+   * the client Finished in the hash (non-standard TLS behavior). */
 
   /* Encrypt Finished as handshake record */
   gsize signed_len = sizeof (fin_msg) + TLS_HMAC_SIZE;
@@ -1397,6 +1540,16 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   g_free (encrypted);
 
   *out_len = output->len;
+
+  /* Debug: hex dump the full client finish */
+  {
+    GString *hex = g_string_new ("TLS_CF:");
+    for (gsize i = 0; i < output->len; i++)
+      g_string_append_printf (hex, "%02x", output->data[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
   return g_byte_array_free (output, FALSE);
 }
 
@@ -1515,6 +1668,20 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
                             sf_seed, sf_seed_len,
                             expected_vd, TLS_VERIFY_DATA_SIZE);
 
+          {
+            GString *hex = g_string_new ("TLS ServerFinished hs_hash: ");
+            for (gsize i = 0; i < 32; i++)
+              g_string_append_printf (hex, "%02x", hs_hash[i]);
+            g_string_append_printf (hex, " expected_vd: ");
+            for (gsize i = 0; i < TLS_VERIFY_DATA_SIZE; i++)
+              g_string_append_printf (hex, "%02x", expected_vd[i]);
+            g_string_append_printf (hex, " received_vd: ");
+            for (gsize i = 0; i < TLS_VERIFY_DATA_SIZE; i++)
+              g_string_append_printf (hex, "%02x", decrypted[4 + i]);
+            fp_dbg ("%s", hex->str);
+            g_string_free (hex, TRUE);
+          }
+
           if (memcmp (decrypted + 4, expected_vd, TLS_VERIFY_DATA_SIZE) != 0)
             {
               g_free (decrypted);
@@ -1626,6 +1793,19 @@ tls_raw_recv_cb (FpiUsbTransfer *transfer,
     self->cmd_response_data = NULL;
 
   fp_dbg ("TLS recv: %zu bytes", self->cmd_response_len);
+
+  /* Hex dump first bytes for debugging */
+  if (self->cmd_response_data && self->cmd_response_len > 0)
+    {
+      gsize dump_len = self->cmd_response_len;
+      g_autofree gchar *hex = g_malloc (dump_len * 3 + 1);
+      for (gsize i = 0; i < dump_len; i++)
+        g_snprintf (hex + i * 3, 4, "%02x ",
+                    self->cmd_response_data[i]);
+      hex[dump_len * 3] = '\0';
+      fp_dbg ("TLS recv hex: %s", hex);
+    }
+
   fpi_ssm_next_state (transfer->ssm);
 }
 

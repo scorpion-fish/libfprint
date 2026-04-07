@@ -85,13 +85,19 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
 
   int_type = transfer->buffer[0];
 
-  fp_dbg ("Verify interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
-          int_type, transfer->actual_length);
+  if (transfer->actual_length >= 5)
+    fp_dbg ("Verify interrupt: type=0x%02x bytes=[%02x %02x %02x %02x %02x] (len=%" G_GSSIZE_FORMAT ")",
+            int_type, transfer->buffer[0], transfer->buffer[1],
+            transfer->buffer[2], transfer->buffer[3], transfer->buffer[4],
+            transfer->actual_length);
+  else
+    fp_dbg ("Verify interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
+            int_type, transfer->actual_length);
 
-  /* During match wait, type 3 = result available */
+  /* During match wait, type 3 = match found, type 5 = no match */
   if (fpi_ssm_get_cur_state (ssm) == VERIFY_WAIT_MATCH_INT)
     {
-      if (int_type == 3)
+      if (int_type == 3 || int_type == 5)
         {
           fpi_ssm_next_state (ssm);
           return;
@@ -135,7 +141,7 @@ read_again:
     FpiUsbTransfer *new_transfer = fpi_usb_transfer_new (device);
     fpi_usb_transfer_fill_interrupt (new_transfer, VALIDITY_EP_INT_IN,
                                      VALIDITY_USB_INT_DATA_SIZE);
-    fpi_usb_transfer_submit (new_transfer, VALIDITY_USB_TIMEOUT,
+    fpi_usb_transfer_submit (new_transfer, 0,
                              self->interrupt_cancellable,
                              verify_interrupt_cb, ssm);
   }
@@ -150,7 +156,10 @@ verify_start_interrupt_wait (FpiDeviceValidity *self,
   transfer = fpi_usb_transfer_new (FP_DEVICE (self));
   fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
                                    VALIDITY_USB_INT_DATA_SIZE);
-  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT,
+  /* Use no timeout (0) for finger-wait and scan-complete states,
+   * since these wait for physical user interaction.
+   * The interrupt_cancellable handles cancellation. */
+  fpi_usb_transfer_submit (transfer, 0,
                            self->interrupt_cancellable,
                            verify_interrupt_cb, ssm);
 }
@@ -368,6 +377,32 @@ verify_run_state (FpiSsm   *ssm,
 
     case VERIFY_WAIT_SCAN_COMPLETE:
       verify_start_interrupt_wait (self, ssm);
+      break;
+
+    case VERIFY_GET_PRG_STATUS:
+      {
+        /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
+        const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case VERIFY_GET_PRG_STATUS_RECV:
+      /* Status doesn't matter, just advance */
+      fpi_ssm_next_state (ssm);
+      break;
+
+    case VERIFY_CAPTURE_STOP:
+      {
+        /* cmd 0x04: capture stop/cleanup */
+        const guint8 cmd[] = { 0x04 };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
+      break;
+
+    case VERIFY_CAPTURE_STOP_RECV:
+      /* Cleanup status doesn't matter */
+      fpi_ssm_next_state (ssm);
       break;
 
     case VERIFY_MATCH_START:

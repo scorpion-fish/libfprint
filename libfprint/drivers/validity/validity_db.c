@@ -264,7 +264,7 @@ validity_db_build_cmd_create_enrollment (gboolean start,
 }
 
 /* cmd 0x68: Enrollment update start
- * Format: 0x68 | key(4LE) | 0(4LE) */
+ * PY format: pack('<BLL', 0x68, key, 0) → 9 bytes: 0x68, key(4LE), 0(4LE) */
 guint8 *
 validity_db_build_cmd_enrollment_update_start (guint32  key,
                                                gsize   *out_len)

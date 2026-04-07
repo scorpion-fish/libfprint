@@ -105,37 +105,75 @@ typedef enum {
   CALIB_NUM_STATES,
 } ValidityCalibState;
 
-/* Enrollment SSM states */
+/* Enrollment SSM states — matches python-validity sensor.py Sensor.enroll() */
 typedef enum {
-  ENROLL_START = 0,
+  ENROLL_CLEANUP_STALE = 0,    /* Close any stale enrollment session */
+  ENROLL_CLEANUP_STALE_RECV,
+  /* Pre-enrollment: delete existing user records to avoid 0x0526 */
+  ENROLL_PRE_GET_STORAGE,
+  ENROLL_PRE_GET_STORAGE_RECV,
+  ENROLL_PRE_DEL_USER,
+  ENROLL_PRE_DEL_USER_RECV,
+  ENROLL_START,                /* create_enrollment (cmd 0x69 flag=1) */
   ENROLL_START_RECV,
+  /* --- Per-iteration loop --- */
   ENROLL_LED_ON,
   ENROLL_LED_ON_RECV,
+  ENROLL_WAIT_FINGER_DELAY,
   ENROLL_BUILD_CAPTURE,
   ENROLL_CAPTURE_SEND,
   ENROLL_CAPTURE_RECV,
   ENROLL_WAIT_FINGER,
   ENROLL_WAIT_SCAN_COMPLETE,
+  ENROLL_GET_PRG_STATUS,
+  ENROLL_GET_PRG_STATUS_RECV,
+  ENROLL_CAPTURE_STOP,
+  ENROLL_CAPTURE_STOP_RECV,
   ENROLL_UPDATE_START,
   ENROLL_UPDATE_START_RECV,
-  ENROLL_DB_WRITE_ENABLE,
+  ENROLL_WAIT_UPDATE_START_INT,  /* PY: usb.wait_int() inside enrollment_update_start */
+  ENROLL_DB_WRITE_ENABLE,        /* PY: write_enable() before 1st enrollment_update */
   ENROLL_DB_WRITE_ENABLE_RECV,
-  ENROLL_APPEND_IMAGE,
+  ENROLL_APPEND_IMAGE,           /* 1st enrollment_update (trigger) */
   ENROLL_APPEND_IMAGE_RECV,
-  ENROLL_CLEANUPS,
+  ENROLL_CLEANUPS,               /* PY: call_cleanups() after 1st enrollment_update */
   ENROLL_CLEANUPS_RECV,
-  ENROLL_UPDATE_END,
+  ENROLL_WAIT_UPDATE_INT,        /* PY: usb.wait_int() between the two calls */
+  ENROLL_DB_WRITE_ENABLE_READ,   /* PY: write_enable() before 2nd enrollment_update */
+  ENROLL_DB_WRITE_ENABLE_READ_RECV,
+  ENROLL_APPEND_IMAGE_READ,      /* 2nd enrollment_update (read result) */
+  ENROLL_APPEND_IMAGE_READ_RECV,
+  ENROLL_CLEANUPS_READ,          /* PY: call_cleanups() after 2nd enrollment_update */
+  ENROLL_CLEANUPS_READ_RECV,
+  ENROLL_UPDATE_END,             /* PY: enrollment_update_end = cmd 0x69 flag=0 (finally) */
   ENROLL_UPDATE_END_RECV,
   ENROLL_LOOP_CHECK,
+  /* --- Post-loop: DB commit --- */
+  ENROLL_UPDATE_END2,            /* PY: 2nd enrollment_update_end after loop */
+  ENROLL_UPDATE_END2_RECV,
+  ENROLL_GET_STORAGE,
+  ENROLL_GET_STORAGE_RECV,
+  /* If storage doesn't exist (0x04b3), create it: */
+  ENROLL_INIT_STORAGE_WE,       /* db_write_enable for storage creation */
+  ENROLL_INIT_STORAGE_WE_RECV,
+  ENROLL_INIT_STORAGE_CREATE,   /* new_record(1, 4, 3, "StgWindsor\0") */
+  ENROLL_INIT_STORAGE_CREATE_RECV,
+  ENROLL_INIT_STORAGE_CLEAN,    /* call_cleanups */
+  ENROLL_INIT_STORAGE_CLEAN_RECV,
   ENROLL_DB_WRITE_ENABLE2,
   ENROLL_DB_WRITE_ENABLE2_RECV,
   ENROLL_CREATE_USER,
   ENROLL_CREATE_USER_RECV,
+  ENROLL_CREATE_USER_CLEANUPS,
+  ENROLL_CREATE_USER_CLEANUPS_RECV,
+  ENROLL_DB_WRITE_ENABLE3,
+  ENROLL_DB_WRITE_ENABLE3_RECV,
   ENROLL_CREATE_FINGER,
   ENROLL_CREATE_FINGER_RECV,
   ENROLL_FINAL_CLEANUPS,
   ENROLL_FINAL_CLEANUPS_RECV,
-  ENROLL_LED_OFF,
+  ENROLL_WAIT_FINGER_INT,
+  ENROLL_LED_OFF,                /* PY: glow_end_scan() — LAST step per PY */
   ENROLL_LED_OFF_RECV,
   ENROLL_DONE,
   ENROLL_NUM_STATES,
@@ -150,6 +188,10 @@ typedef enum {
   VERIFY_CAPTURE_RECV,
   VERIFY_WAIT_FINGER,
   VERIFY_WAIT_SCAN_COMPLETE,
+  VERIFY_GET_PRG_STATUS,
+  VERIFY_GET_PRG_STATUS_RECV,
+  VERIFY_CAPTURE_STOP,
+  VERIFY_CAPTURE_STOP_RECV,
   VERIFY_MATCH_START,
   VERIFY_MATCH_START_RECV,
   VERIFY_WAIT_MATCH_INT,
@@ -232,6 +274,8 @@ struct _FpiDeviceValidity
   gsize              enroll_template_len;
   guint              enroll_stage;
   guint16            enroll_user_dbid;
+  guint16            enroll_storage_dbid;
+  guint              scan_incomplete_count;
 
   /* Verify/identify mode flag: TRUE = identify, FALSE = verify */
   gboolean           identify_mode;
