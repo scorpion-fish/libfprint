@@ -162,10 +162,8 @@ const ValidityDeviceDesc *
 validity_hal_device_lookup_by_pid (guint16 vid, guint16 pid)
 {
   for (gsize i = 0; i < G_N_ELEMENTS (device_table); i++)
-    {
-      if (device_table[i].vid == vid && device_table[i].pid == pid)
-        return &device_table[i];
-    }
+    if (device_table[i].vid == vid && device_table[i].pid == pid)
+      return &device_table[i];
 
   return NULL;
 }

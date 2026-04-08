@@ -165,6 +165,7 @@ test_cmd_create_enrollment (void)
 
   /* Start enrollment */
   g_autofree guint8 *cmd_start = validity_db_build_cmd_create_enrollment (TRUE, &len);
+
   g_assert_nonnull (cmd_start);
   g_assert_cmpuint (len, ==, 5);
   g_assert_cmpuint (cmd_start[0], ==, VCSFW_CMD_CREATE_ENROLLMENT);
@@ -267,6 +268,7 @@ test_cmd_get_prg_status (void)
   gsize len;
 
   g_autofree guint8 *normal = validity_db_build_cmd_get_prg_status (FALSE, &len);
+
   g_assert_cmpuint (len, ==, 5);
   g_assert_cmpuint (normal[0], ==, VCSFW_CMD_GET_PRG_STATUS);
   /* Normal: 00000000 */

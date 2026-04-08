@@ -25,58 +25,58 @@
 #include <openssl/ec.h>
 
 /* TLS record content types */
-#define TLS_CONTENT_CHANGE_CIPHER  0x14
-#define TLS_CONTENT_HANDSHAKE      0x16
-#define TLS_CONTENT_APP_DATA       0x17
+#define TLS_CONTENT_CHANGE_CIPHER 0x14
+#define TLS_CONTENT_HANDSHAKE 0x16
+#define TLS_CONTENT_APP_DATA 0x17
 
 /* TLS version 1.2 */
-#define TLS_VERSION_MAJOR          0x03
-#define TLS_VERSION_MINOR          0x03
+#define TLS_VERSION_MAJOR 0x03
+#define TLS_VERSION_MINOR 0x03
 
 /* TLS handshake message types */
-#define TLS_HS_CLIENT_HELLO        0x01
-#define TLS_HS_SERVER_HELLO        0x02
-#define TLS_HS_CERTIFICATE         0x0B
-#define TLS_HS_CERT_REQUEST        0x0D
-#define TLS_HS_SERVER_HELLO_DONE   0x0E
-#define TLS_HS_CERT_VERIFY         0x0F
+#define TLS_HS_CLIENT_HELLO 0x01
+#define TLS_HS_SERVER_HELLO 0x02
+#define TLS_HS_CERTIFICATE 0x0B
+#define TLS_HS_CERT_REQUEST 0x0D
+#define TLS_HS_SERVER_HELLO_DONE 0x0E
+#define TLS_HS_CERT_VERIFY 0x0F
 #define TLS_HS_CLIENT_KEY_EXCHANGE 0x10
-#define TLS_HS_FINISHED            0x14
+#define TLS_HS_FINISHED 0x14
 
 /* Cipher suite */
-#define TLS_CS_ECDH_ECDSA_AES256_CBC_SHA  0xC005
+#define TLS_CS_ECDH_ECDSA_AES256_CBC_SHA 0xC005
 
 /* Key/block sizes */
-#define TLS_AES_KEY_SIZE           32
-#define TLS_IV_SIZE                16
-#define TLS_HMAC_SIZE              32
-#define TLS_AES_BLOCK_SIZE         16
-#define TLS_MASTER_SECRET_SIZE     48
-#define TLS_KEY_BLOCK_SIZE         0x120
-#define TLS_RANDOM_SIZE            32
-#define TLS_VERIFY_DATA_SIZE       12
+#define TLS_AES_KEY_SIZE 32
+#define TLS_IV_SIZE 16
+#define TLS_HMAC_SIZE 32
+#define TLS_AES_BLOCK_SIZE 16
+#define TLS_MASTER_SECRET_SIZE 48
+#define TLS_KEY_BLOCK_SIZE 0x120
+#define TLS_RANDOM_SIZE 32
+#define TLS_VERIFY_DATA_SIZE 12
 
 /* VCSFW TLS command prefix */
-#define TLS_CMD_PREFIX_SIZE        4
+#define TLS_CMD_PREFIX_SIZE 4
 
 /* Flash block IDs */
-#define TLS_FLASH_BLOCK_EMPTY0     0x0000
-#define TLS_FLASH_BLOCK_EMPTY1     0x0001
-#define TLS_FLASH_BLOCK_EMPTY2     0x0002
-#define TLS_FLASH_BLOCK_CERT       0x0003
-#define TLS_FLASH_BLOCK_PRIVKEY    0x0004
-#define TLS_FLASH_BLOCK_CA_CERT    0x0005
-#define TLS_FLASH_BLOCK_ECDH       0x0006
-#define TLS_FLASH_BLOCK_END        0xFFFF
+#define TLS_FLASH_BLOCK_EMPTY0 0x0000
+#define TLS_FLASH_BLOCK_EMPTY1 0x0001
+#define TLS_FLASH_BLOCK_EMPTY2 0x0002
+#define TLS_FLASH_BLOCK_CERT 0x0003
+#define TLS_FLASH_BLOCK_PRIVKEY 0x0004
+#define TLS_FLASH_BLOCK_CA_CERT 0x0005
+#define TLS_FLASH_BLOCK_ECDH 0x0006
+#define TLS_FLASH_BLOCK_END 0xFFFF
 
 /* Flash block header: [id:2 LE][size:2 LE][sha256:32] */
-#define TLS_FLASH_BLOCK_HEADER_SIZE  (2 + 2 + 32)
+#define TLS_FLASH_BLOCK_HEADER_SIZE (2 + 2 + 32)
 
 /* ECDH key blob offsets */
-#define TLS_ECDH_BLOB_SIZE         0x90
-#define TLS_ECDH_X_OFFSET          0x08
-#define TLS_ECDH_Y_OFFSET          0x4C
-#define TLS_EC_COORD_SIZE          0x20
+#define TLS_ECDH_BLOB_SIZE 0x90
+#define TLS_ECDH_X_OFFSET 0x08
+#define TLS_ECDH_Y_OFFSET 0x4C
+#define TLS_EC_COORD_SIZE 0x20
 
 /* Forward declaration */
 typedef struct _FpiDeviceValidity FpiDeviceValidity;
@@ -144,41 +144,41 @@ typedef enum {
 
 /* ---- Public API ---- */
 
-void     validity_tls_init            (ValidityTlsState *tls);
-void     validity_tls_free            (ValidityTlsState *tls);
+void     validity_tls_init (ValidityTlsState *tls);
+void     validity_tls_free (ValidityTlsState *tls);
 
-void     validity_tls_derive_psk      (ValidityTlsState *tls);
+void     validity_tls_derive_psk (ValidityTlsState *tls);
 
-gboolean validity_tls_parse_flash     (ValidityTlsState *tls,
-                                       const guint8     *data,
-                                       gsize             data_len,
-                                       GError          **error);
+gboolean validity_tls_parse_flash (ValidityTlsState *tls,
+                                   const guint8     *data,
+                                   gsize             data_len,
+                                   GError          **error);
 
 /* PRF — exported for testing */
-void     validity_tls_prf             (const guint8 *secret,
-                                       gsize         secret_len,
-                                       const guint8 *seed,
-                                       gsize         seed_len,
-                                       guint8       *output,
-                                       gsize         output_len);
+void     validity_tls_prf (const guint8 *secret,
+                           gsize         secret_len,
+                           const guint8 *seed,
+                           gsize         seed_len,
+                           guint8       *output,
+                           gsize         output_len);
 
 /* Encrypt/decrypt for TLS app data */
-guint8  *validity_tls_encrypt         (ValidityTlsState *tls,
-                                       const guint8     *plaintext,
-                                       gsize             plaintext_len,
-                                       gsize            *out_len);
+guint8  *validity_tls_encrypt (ValidityTlsState *tls,
+                               const guint8     *plaintext,
+                               gsize             plaintext_len,
+                               gsize            *out_len);
 
-guint8  *validity_tls_decrypt         (ValidityTlsState *tls,
-                                       const guint8     *ciphertext,
-                                       gsize             ciphertext_len,
-                                       gsize            *out_len,
-                                       GError          **error);
+guint8  *validity_tls_decrypt (ValidityTlsState *tls,
+                               const guint8     *ciphertext,
+                               gsize             ciphertext_len,
+                               gsize            *out_len,
+                               GError          **error);
 
 /* Build TLS app_data record wrapping a VCSFW command */
-guint8  *validity_tls_wrap_app_data   (ValidityTlsState *tls,
-                                       const guint8     *cmd,
-                                       gsize             cmd_len,
-                                       gsize            *out_len);
+guint8  *validity_tls_wrap_app_data (ValidityTlsState *tls,
+                                     const guint8     *cmd,
+                                     gsize             cmd_len,
+                                     gsize            *out_len);
 
 /* Parse TLS response, returning decrypted app_data */
 guint8  *validity_tls_unwrap_response (ValidityTlsState *tls,

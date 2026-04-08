@@ -289,8 +289,8 @@ fwext_upload_ssm_done (FpiSsm   *ssm,
    * that tells fprintd to retry. */
   fp_info ("Firmware extension uploaded successfully — device rebooting");
   fpi_ssm_mark_failed (self->open_ssm,
-                        fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
-                                                  "Device rebooting after firmware upload"));
+                       fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
+                                                 "Device rebooting after firmware upload"));
 }
 
 /* Callback for pairing child SSM */
@@ -332,8 +332,8 @@ pair_ssm_done (FpiSsm   *ssm,
       fp_info ("Pairing complete — device rebooting, signalling removal");
       validity_pair_state_free (&self->pair_state);
       fpi_ssm_mark_failed (self->open_ssm,
-                            fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
-                                                      "Device rebooting after pairing"));
+                           fpi_device_error_new_msg (FP_DEVICE_ERROR_REMOVED,
+                                                     "Device rebooting after pairing"));
       return;
     }
 
@@ -626,8 +626,8 @@ open_run_state (FpiSsm   *ssm,
          * TLS works independently of fwext (partition 2). */
         self->open_ssm = ssm;
         FpiSsm *flash_ssm = fpi_ssm_new (dev,
-                                          validity_tls_flash_read_run_state,
-                                          TLS_FLASH_READ_NUM_STATES);
+                                         validity_tls_flash_read_run_state,
+                                         TLS_FLASH_READ_NUM_STATES);
         fpi_ssm_start (flash_ssm, flash_read_ssm_done);
       }
       break;
@@ -692,8 +692,8 @@ open_run_state (FpiSsm   *ssm,
 
         self->open_ssm = ssm;
         FpiSsm *tls_ssm = fpi_ssm_new (dev,
-                                        validity_tls_handshake_run_state,
-                                        TLS_HS_NUM_STATES);
+                                       validity_tls_handshake_run_state,
+                                       TLS_HS_NUM_STATES);
         fpi_ssm_start (tls_ssm, tls_handshake_ssm_done);
       }
       break;
@@ -766,13 +766,17 @@ open_run_state (FpiSsm   *ssm,
               self->sensor.device_info->type);
 
             if (self->sensor.type_info)
-              fp_info ("Sensor type: 0x%04x, %u bytes/line, %ux repeat",
-                       self->sensor.type_info->sensor_type,
-                       self->sensor.type_info->bytes_per_line,
-                       self->sensor.type_info->repeat_multiplier);
+              {
+                fp_info ("Sensor type: 0x%04x, %u bytes/line, %ux repeat",
+                         self->sensor.type_info->sensor_type,
+                         self->sensor.type_info->bytes_per_line,
+                         self->sensor.type_info->repeat_multiplier);
+              }
             else
-              fp_warn ("Unknown sensor type 0x%04x",
-                       self->sensor.device_info->type);
+              {
+                fp_warn ("Unknown sensor type 0x%04x",
+                         self->sensor.device_info->type);
+              }
           }
         else
           {
@@ -939,9 +943,9 @@ open_run_state (FpiSsm   *ssm,
         /* Read calibration data from EP 0x82.
          * PY: usb.read_82() — reads all bulk data from the sensor. */
         {
-          gsize expected_size = (gsize)(self->capture.calibration_frames *
-                                        self->capture.lines_per_frame + 1) *
-                                        self->capture.bytes_per_line;
+          gsize expected_size = (gsize) (self->capture.calibration_frames *
+                                         self->capture.lines_per_frame + 1) *
+                                self->capture.bytes_per_line;
           FpiUsbTransfer *xfer = fpi_usb_transfer_new (dev);
 
           fp_dbg ("Reading calibration data: %zu bytes from EP 0x82",
@@ -1015,7 +1019,9 @@ open_run_state (FpiSsm   *ssm,
 
         self->calib_iteration++;
         if (self->calib_iteration < self->capture.calibration_iterations)
-          fpi_ssm_jump_to_state (ssm, OPEN_CALIBRATE_SEND);
+          {
+            fpi_ssm_jump_to_state (ssm, OPEN_CALIBRATE_SEND);
+          }
         else
           {
             fp_info ("Sensor calibration complete");

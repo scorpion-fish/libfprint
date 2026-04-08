@@ -29,23 +29,23 @@
 #include "validity_tls.h"
 
 /* USB Endpoint addresses */
-#define VALIDITY_EP_CMD_OUT   0x01
-#define VALIDITY_EP_CMD_IN    0x81
-#define VALIDITY_EP_DATA_IN   0x82
-#define VALIDITY_EP_INT_IN    0x83
+#define VALIDITY_EP_CMD_OUT 0x01
+#define VALIDITY_EP_CMD_IN 0x81
+#define VALIDITY_EP_DATA_IN 0x82
+#define VALIDITY_EP_INT_IN 0x83
 
 /* USB transfer parameters */
-#define VALIDITY_USB_TIMEOUT       15000
-#define VALIDITY_USB_INT_TIMEOUT   100
-#define VALIDITY_MAX_TRANSFER_LEN  (100 * 1024)
+#define VALIDITY_USB_TIMEOUT 15000
+#define VALIDITY_USB_INT_TIMEOUT 100
+#define VALIDITY_MAX_TRANSFER_LEN (100 * 1024)
 #define VALIDITY_USB_INT_DATA_SIZE 1024
 #define VALIDITY_USB_SEND_HEADER_LEN 1
 
 /* Number of enroll stages */
-#define VALIDITY_ENROLL_STAGES     8
+#define VALIDITY_ENROLL_STAGES 8
 
 /* Interrupt response bits */
-#define VALIDITY_INT_FINGER_DOWN   0x02
+#define VALIDITY_INT_FINGER_DOWN 0x02
 #define VALIDITY_INT_SCAN_COMPLETE 0x04
 
 typedef enum {
@@ -243,14 +243,14 @@ G_DECLARE_FINAL_TYPE (FpiDeviceValidity, fpi_device_validity,
 
 struct _FpiDeviceValidity
 {
-  FpDevice           parent;
+  FpDevice            parent;
 
-  ValidityDeviceType dev_type;
+  ValidityDeviceType  dev_type;
   ValidityVersionInfo version_info;
-  GCancellable      *interrupt_cancellable;
+  GCancellable       *interrupt_cancellable;
 
   /* TLS session state */
-  ValidityTlsState   tls;
+  ValidityTlsState tls;
 
   /* Sensor identification and HAL state (post-TLS) */
   ValiditySensorState sensor;
@@ -259,50 +259,50 @@ struct _FpiDeviceValidity
   ValidityCaptureState capture;
 
   /* Firmware extension status */
-  gboolean           fwext_loaded;
+  gboolean fwext_loaded;
 
   /* Pairing state (for uninitialized devices) */
-  ValidityPairState  pair_state;
+  ValidityPairState pair_state;
 
   /* Calibration state */
-  gboolean           calibrated;
-  guint              calib_iteration;
+  gboolean calibrated;
+  guint    calib_iteration;
 
   /* Enrollment state */
-  guint32            enroll_key;
-  guint8            *enroll_template;
-  gsize              enroll_template_len;
-  guint              enroll_stage;
-  guint16            enroll_user_dbid;
-  guint16            enroll_storage_dbid;
-  guint              scan_incomplete_count;
+  guint32 enroll_key;
+  guint8 *enroll_template;
+  gsize   enroll_template_len;
+  guint   enroll_stage;
+  guint16 enroll_user_dbid;
+  guint16 enroll_storage_dbid;
+  guint   scan_incomplete_count;
 
   /* Verify/identify mode flag: TRUE = identify, FALSE = verify */
-  gboolean           identify_mode;
+  gboolean identify_mode;
 
   /* List prints state */
   ValidityUserStorage list_storage;
-  guint              list_user_idx;
+  guint               list_user_idx;
 
   /* Delete state */
-  guint16            delete_storage_dbid;
-  guint16            delete_finger_subtype;
-  guint16            delete_finger_dbid;
+  guint16 delete_storage_dbid;
+  guint16 delete_finger_subtype;
+  guint16 delete_finger_dbid;
 
   /* Command SSM: manages the send-cmd/recv-response cycle */
-  FpiSsm            *cmd_ssm;
+  FpiSsm *cmd_ssm;
 
   /* Parent SSM: back-pointer for non-subsm child SSMs */
-  FpiSsm            *open_ssm;
+  FpiSsm *open_ssm;
 
   /* Pending response data stashed for higher-level SSM consumption */
-  guint16            cmd_response_status;
-  guint8            *cmd_response_data;
-  gsize              cmd_response_len;
+  guint16 cmd_response_status;
+  guint8 *cmd_response_data;
+  gsize   cmd_response_len;
 
   /* Bulk data buffer (EP 0x82 reads during capture/calibration) */
-  guint8            *bulk_data;
-  gsize              bulk_data_len;
+  guint8 *bulk_data;
+  gsize   bulk_data_len;
 };
 
 /* Enrollment SSM (validity_enroll.c) */
@@ -322,9 +322,9 @@ typedef struct
 } EnrollmentUpdateResult;
 
 void     enrollment_update_result_clear (EnrollmentUpdateResult *r);
-gboolean parse_enrollment_update_response (const guint8            *data,
-                                           gsize                    data_len,
-                                           EnrollmentUpdateResult  *result);
+gboolean parse_enrollment_update_response (const guint8           *data,
+                                           gsize                   data_len,
+                                           EnrollmentUpdateResult *result);
 
 /* Verify/Identify SSMs (validity_verify.c) */
 void validity_verify (FpDevice *device);

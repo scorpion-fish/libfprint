@@ -129,8 +129,8 @@ validity_db_build_cmd_get_user_storage (const gchar *name,
 /* cmd 0x4A: Get user by dbid
  * Format: 0x4A | dbid(2LE) | 0(2LE) | 0(2LE) */
 guint8 *
-validity_db_build_cmd_get_user (guint16  dbid,
-                                gsize   *out_len)
+validity_db_build_cmd_get_user (guint16 dbid,
+                                gsize  *out_len)
 {
   guint8 *cmd = g_new0 (guint8, 7);
 
@@ -166,10 +166,10 @@ validity_db_build_cmd_lookup_user (guint16       storage_dbid,
 }
 
 /* cmd 0x49: Get record value
- * Format: 0x49 | dbid(2LE) */
+* Format: 0x49 | dbid(2LE) */
 guint8 *
-validity_db_build_cmd_get_record_value (guint16  dbid,
-                                        gsize   *out_len)
+validity_db_build_cmd_get_record_value (guint16 dbid,
+                                        gsize  *out_len)
 {
   guint8 *cmd = g_new0 (guint8, 3);
 
@@ -183,8 +183,8 @@ validity_db_build_cmd_get_record_value (guint16  dbid,
 /* cmd 0x46: Get record children
  * Format: 0x46 | dbid(2LE) */
 guint8 *
-validity_db_build_cmd_get_record_children (guint16  dbid,
-                                           gsize   *out_len)
+validity_db_build_cmd_get_record_children (guint16 dbid,
+                                           gsize  *out_len)
 {
   guint8 *cmd = g_new0 (guint8, 3);
 
@@ -223,8 +223,8 @@ validity_db_build_cmd_new_record (guint16       parent,
 /* cmd 0x48: Delete record
  * Format: 0x48 | dbid(2LE) */
 guint8 *
-validity_db_build_cmd_del_record (guint16  dbid,
-                                  gsize   *out_len)
+validity_db_build_cmd_del_record (guint16 dbid,
+                                  gsize  *out_len)
 {
   guint8 *cmd = g_new0 (guint8, 3);
 
@@ -266,8 +266,8 @@ validity_db_build_cmd_create_enrollment (gboolean start,
 /* cmd 0x68: Enrollment update start
  * PY format: pack('<BLL', 0x68, key, 0) → 9 bytes: 0x68, key(4LE), 0(4LE) */
 guint8 *
-validity_db_build_cmd_enrollment_update_start (guint32  key,
-                                               gsize   *out_len)
+validity_db_build_cmd_enrollment_update_start (guint32 key,
+                                               gsize  *out_len)
 {
   guint8 *cmd = g_new0 (guint8, 9);
 
@@ -437,9 +437,9 @@ validity_db_parse_info (const guint8   *data,
  * Format: recid(2LE) usercnt(2LE) namesz(2LE) unknown(2LE)
  *         usrtab[usercnt * 4 bytes] name[namesz bytes] */
 gboolean
-validity_db_parse_user_storage (const guint8         *data,
-                                gsize                 data_len,
-                                ValidityUserStorage  *out)
+validity_db_parse_user_storage (const guint8        *data,
+                                gsize                data_len,
+                                ValidityUserStorage *out)
 {
   FpiByteReader reader;
   guint16 name_sz, unknown;
@@ -499,9 +499,9 @@ validity_db_parse_user_storage (const guint8         *data,
  * Format: recid(2LE) fingercnt(2LE) unknown(2LE) identitysz(2LE)
  *         fingertab[8 * fingercnt] identity[identitysz] */
 gboolean
-validity_db_parse_user (const guint8  *data,
-                        gsize          data_len,
-                        ValidityUser  *out)
+validity_db_parse_user (const guint8 *data,
+                        gsize         data_len,
+                        ValidityUser *out)
 {
   FpiByteReader reader;
   guint16 unknown, identity_sz;
@@ -561,9 +561,9 @@ validity_db_parse_user (const guint8  *data,
 /* Parse record value response (cmd 0x49)
  * Format: dbid(2LE) type(2LE) storage(2LE) sz(2LE) pad(2bytes) value[sz] */
 gboolean
-validity_db_parse_record_value (const guint8      *data,
-                                gsize              data_len,
-                                ValidityDbRecord  *out)
+validity_db_parse_record_value (const guint8     *data,
+                                gsize             data_len,
+                                ValidityDbRecord *out)
 {
   FpiByteReader reader;
   guint16 sz;
@@ -611,9 +611,9 @@ validity_db_parse_record_value (const guint8      *data,
  * Format: dbid(2LE) type(2LE) storage(2LE) sz(2LE) cnt(2LE) pad(2bytes)
  *         children[cnt * 4 bytes: dbid(2LE) type(2LE)] */
 gboolean
-validity_db_parse_record_children (const guint8             *data,
-                                   gsize                     data_len,
-                                   ValidityRecordChildren   *out)
+validity_db_parse_record_children (const guint8           *data,
+                                   gsize                   data_len,
+                                   ValidityRecordChildren *out)
 {
   FpiByteReader reader;
   guint16 sz, pad;

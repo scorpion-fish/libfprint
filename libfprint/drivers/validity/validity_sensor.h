@@ -72,9 +72,9 @@ typedef struct
  */
 typedef struct
 {
-  ValiditySensorIdent              ident;
-  const ValidityDeviceInfo        *device_info;
-  const ValiditySensorTypeInfo    *type_info;
+  ValiditySensorIdent           ident;
+  const ValidityDeviceInfo     *device_info;
+  const ValiditySensorTypeInfo *type_info;
 
   /* Factory calibration bits (raw response from cmd 0x6f) */
   guint8 *factory_bits;
@@ -122,5 +122,5 @@ gsize validity_sensor_build_factory_bits_cmd (guint16 tag,
 
 /* ---- Lifecycle ---- */
 
-void validity_sensor_state_init  (ValiditySensorState *state);
+void validity_sensor_state_init (ValiditySensorState *state);
 void validity_sensor_state_clear (ValiditySensorState *state);

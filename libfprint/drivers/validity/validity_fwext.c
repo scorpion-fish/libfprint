@@ -32,23 +32,23 @@
 
 /* ---- Constants ---- */
 
-#define FWEXT_CHUNK_SIZE          0x1000     /* 4 KB per write_flash chunk */
-#define FWEXT_SIGNATURE_SIZE      256        /* RSA signature length */
-#define FWEXT_HEADER_DELIMITER    0x1A       /* .xpfwext header end marker */
+#define FWEXT_CHUNK_SIZE 0x1000              /* 4 KB per write_flash chunk */
+#define FWEXT_SIGNATURE_SIZE 256             /* RSA signature length */
+#define FWEXT_HEADER_DELIMITER 0x1A          /* .xpfwext header end marker */
 
-#define FWEXT_HW_REG_WRITE_ADDR   0x8000205C
-#define FWEXT_HW_REG_WRITE_VALUE  7
-#define FWEXT_HW_REG_READ_ADDR    0x80002080
+#define FWEXT_HW_REG_WRITE_ADDR 0x8000205C
+#define FWEXT_HW_REG_WRITE_VALUE 7
+#define FWEXT_HW_REG_READ_ADDR 0x80002080
 
 /* Firmware partition */
-#define FWEXT_PARTITION           2
+#define FWEXT_PARTITION 2
 
 /* Reboot command: 0x05 0x02 0x00 */
-#define VCSFW_CMD_REBOOT          0x05
-#define VCSFW_REBOOT_SUBCMD       0x02
+#define VCSFW_CMD_REBOOT 0x05
+#define VCSFW_REBOOT_SUBCMD 0x02
 
 /* Cleanup command (call_cleanups): 0x1a */
-#define VCSFW_CMD_CLEANUP         0x1A
+#define VCSFW_CMD_CLEANUP 0x1A
 
 /* ---- Firmware file search paths ---- */
 
@@ -67,10 +67,10 @@ static const gchar *firmware_search_paths[] = {
  * ================================================================ */
 
 gboolean
-validity_fwext_parse_fw_info (const guint8     *data,
-                              gsize             data_len,
-                              guint16           status,
-                              ValidityFwInfo   *info)
+validity_fwext_parse_fw_info (const guint8   *data,
+                              gsize           data_len,
+                              guint16         status,
+                              ValidityFwInfo *info)
 {
   memset (info, 0, sizeof (*info));
 
@@ -143,9 +143,9 @@ validity_fwext_get_firmware_name (guint16 vid,
 }
 
 gchar *
-validity_fwext_find_firmware (guint16   vid,
-                              guint16   pid,
-                              GError  **error)
+validity_fwext_find_firmware (guint16  vid,
+                              guint16  pid,
+                              GError **error)
 {
   const gchar *filename = validity_fwext_get_firmware_name (vid, pid);
 
@@ -238,10 +238,10 @@ validity_fwext_file_clear (ValidityFwextFile *fwext)
  * ================================================================ */
 
 void
-validity_fwext_build_write_hw_reg32 (guint32  addr,
-                                     guint32  value,
-                                     guint8  *cmd,
-                                     gsize   *cmd_len)
+validity_fwext_build_write_hw_reg32 (guint32 addr,
+                                     guint32 value,
+                                     guint8 *cmd,
+                                     gsize  *cmd_len)
 {
   /* pack('<BLLB', 0x08, addr, val, 4) = 10 bytes */
   cmd[0] = VCSFW_CMD_WRITE_HW_REG32;
@@ -252,9 +252,9 @@ validity_fwext_build_write_hw_reg32 (guint32  addr,
 }
 
 void
-validity_fwext_build_read_hw_reg32 (guint32  addr,
-                                    guint8  *cmd,
-                                    gsize   *cmd_len)
+validity_fwext_build_read_hw_reg32 (guint32 addr,
+                                    guint8 *cmd,
+                                    gsize  *cmd_len)
 {
   /* pack('<BLB', 0x07, addr, 4) = 6 bytes */
   cmd[0] = VCSFW_CMD_READ_HW_REG32;
@@ -313,8 +313,8 @@ validity_fwext_build_write_fw_sig (guint8        partition,
 }
 
 void
-validity_fwext_build_reboot (guint8  *cmd,
-                             gsize   *cmd_len)
+validity_fwext_build_reboot (guint8 *cmd,
+                             gsize  *cmd_len)
 {
   /* b'\x05\x02\x00' */
   cmd[0] = VCSFW_CMD_REBOOT;
@@ -328,9 +328,9 @@ validity_fwext_build_reboot (guint8  *cmd,
  * ================================================================ */
 
 const guint8 *
-validity_fwext_get_db_write_enable (guint16  vid,
-                                    guint16  pid,
-                                    gsize   *len)
+validity_fwext_get_db_write_enable (guint16 vid,
+                                    guint16 pid,
+                                    gsize  *len)
 {
   const ValidityDeviceDesc *desc = validity_hal_device_lookup_by_pid (vid, pid);
 
@@ -492,8 +492,8 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       {
         gsize dbe_len;
         const guint8 *dbe = validity_fwext_get_db_write_enable (ud->vid,
-                                                                 ud->pid,
-                                                                 &dbe_len);
+                                                                ud->pid,
+                                                                &dbe_len);
 
         if (dbe == NULL || dbe_len == 0)
           {
@@ -581,15 +581,11 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
         }
 
       if (ud->write_offset < ud->fwext.payload_len)
-        {
-          /* More chunks to write -- loop back to db_write_enable */
-          fpi_ssm_jump_to_state (ssm, FWEXT_SEND_DB_WRITE_ENABLE);
-        }
+        /* More chunks to write -- loop back to db_write_enable */
+        fpi_ssm_jump_to_state (ssm, FWEXT_SEND_DB_WRITE_ENABLE);
       else
-        {
-          /* All chunks written -- proceed to signature */
-          fpi_ssm_next_state (ssm);
-        }
+        /* All chunks written -- proceed to signature */
+        fpi_ssm_next_state (ssm);
       break;
 
     case FWEXT_SEND_WRITE_SIGNATURE:
@@ -684,7 +680,7 @@ validity_fwext_upload_ssm_new (FpDevice *dev)
   FwextUploadData *ud;
 
   ssm = fpi_ssm_new (dev, validity_fwext_upload_run_state,
-                      FWEXT_NUM_STATES);
+                     FWEXT_NUM_STATES);
   ud = g_new0 (FwextUploadData, 1);
   fpi_ssm_set_data (ssm, ud, fwext_upload_data_free);
 

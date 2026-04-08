@@ -104,13 +104,17 @@ interrupt_cb (FpiUsbTransfer *transfer,
   int_type = transfer->buffer[0];
 
   if (transfer->actual_length >= 5)
-    fp_dbg ("Interrupt: type=0x%02x bytes=[%02x %02x %02x %02x %02x] (len=%" G_GSSIZE_FORMAT ")",
-            int_type, transfer->buffer[0], transfer->buffer[1],
-            transfer->buffer[2], transfer->buffer[3], transfer->buffer[4],
-            transfer->actual_length);
+    {
+      fp_dbg ("Interrupt: type=0x%02x bytes=[%02x %02x %02x %02x %02x] (len=%" G_GSSIZE_FORMAT ")",
+              int_type, transfer->buffer[0], transfer->buffer[1],
+              transfer->buffer[2], transfer->buffer[3], transfer->buffer[4],
+              transfer->actual_length);
+    }
   else
-    fp_dbg ("Interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
-            int_type, transfer->actual_length);
+    {
+      fp_dbg ("Interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
+              int_type, transfer->actual_length);
+    }
 
   /* Check if this is the interrupt we're waiting for */
   if (int_type == (guint8) target_state)
@@ -126,10 +130,8 @@ interrupt_cb (FpiUsbTransfer *transfer,
       if (int_type == 3 && transfer->actual_length >= 3)
         {
           if (!(transfer->buffer[2] & VALIDITY_INT_SCAN_COMPLETE))
-            {
-              /* Not scan complete yet, keep waiting */
-              goto read_again;
-            }
+            /* Not scan complete yet, keep waiting */
+            goto read_again;
           /* Scan fully complete — reset retry counter */
           self->scan_incomplete_count = 0;
         }
@@ -223,9 +225,9 @@ enrollment_update_result_clear (EnrollmentUpdateResult *r)
 }
 
 gboolean
-parse_enrollment_update_response (const guint8            *data,
-                                  gsize                    data_len,
-                                  EnrollmentUpdateResult  *result)
+parse_enrollment_update_response (const guint8           *data,
+                                  gsize                   data_len,
+                                  EnrollmentUpdateResult *result)
 {
   gsize pos = 0;
   guint16 declared_len;
@@ -339,8 +341,8 @@ enroll_run_state (FpiSsm   *ssm,
         if (self->cmd_response_status != VCSFW_STATUS_OK ||
             !self->cmd_response_data ||
             !validity_db_parse_user_storage (self->cmd_response_data,
-                                            self->cmd_response_len,
-                                            &self->list_storage))
+                                             self->cmd_response_len,
+                                             &self->list_storage))
           {
             /* No storage or parse error — skip cleanup, go to enrollment */
             fpi_ssm_jump_to_state (ssm, ENROLL_START);
@@ -525,17 +527,13 @@ enroll_run_state (FpiSsm   *ssm,
     case ENROLL_CAPTURE_STOP_RECV:
       /* PY: no glow_end after capture — LED stays on. */
       if (self->scan_incomplete_count > 0)
-        {
-          /* Incomplete scan: retry after a brief delay.
-           * glow_start at the top of the loop will reinitialize.
-           * PY: in the except block, just retries the whole loop. */
-          fpi_ssm_jump_to_state_delayed (ssm, ENROLL_LED_ON, 3000);
-        }
+        /* Incomplete scan: retry after a brief delay.
+         * glow_start at the top of the loop will reinitialize.
+         * PY: in the except block, just retries the whole loop. */
+        fpi_ssm_jump_to_state_delayed (ssm, ENROLL_LED_ON, 3000);
       else
-        {
-          /* Good scan — proceed to enrollment_update_start */
-          fpi_ssm_next_state (ssm);
-        }
+        /* Good scan — proceed to enrollment_update_start */
+        fpi_ssm_next_state (ssm);
       break;
 
     case ENROLL_UPDATE_START:

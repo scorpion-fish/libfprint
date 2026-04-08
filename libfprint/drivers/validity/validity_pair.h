@@ -29,7 +29,7 @@
 
 /* Forward declaration */
 typedef struct _FpiDeviceValidity FpiDeviceValidity;
-typedef struct _FpiSsm FpiSsm;
+typedef struct _FpiSsm            FpiSsm;
 
 /* Flash IC parameters — returned by CMD 0x3e (GET_FLASH_INFO) */
 typedef struct
@@ -72,25 +72,25 @@ typedef struct
 } ValidityPairState;
 
 /* Partition entry serialized format: 12 bytes data + 4 zero + 32 SHA-256 = 48 */
-#define VALIDITY_PARTITION_ENTRY_SIZE  48
+#define VALIDITY_PARTITION_ENTRY_SIZE 48
 
 /* Client certificate size */
-#define VALIDITY_CLIENT_CERT_SIZE      444
+#define VALIDITY_CLIENT_CERT_SIZE 444
 
 /* CMD 0x4f header IDs */
-#define VALIDITY_HDR_FLASH_IC          0
-#define VALIDITY_HDR_PARTITION_TABLE   1
-#define VALIDITY_HDR_CA_CERT           3
-#define VALIDITY_HDR_CLIENT_CERT       5
+#define VALIDITY_HDR_FLASH_IC 0
+#define VALIDITY_HDR_PARTITION_TABLE 1
+#define VALIDITY_HDR_CA_CERT 3
+#define VALIDITY_HDR_CLIENT_CERT 5
 
 /* Encrypted private key format: 0x02 prefix + IV(16) + ciphertext(112) + HMAC(32) = 161 */
-#define VALIDITY_ENCRYPTED_KEY_PREFIX  0x02
+#define VALIDITY_ENCRYPTED_KEY_PREFIX 0x02
 #define VALIDITY_ENCRYPTED_KEY_IV_SIZE 16
-#define VALIDITY_EC_COORD_SIZE         32
+#define VALIDITY_EC_COORD_SIZE 32
 
 /* Flash partition IDs for erase during pairing */
 static const guint8 pair_erase_partition_ids[] = { 1, 2, 5, 6, 4 };
-#define VALIDITY_PAIR_NUM_ERASE_STEPS  G_N_ELEMENTS (pair_erase_partition_ids)
+#define VALIDITY_PAIR_NUM_ERASE_STEPS G_N_ELEMENTS (pair_erase_partition_ids)
 
 /* ---- Helper functions (testable independently) ---- */
 
@@ -103,7 +103,7 @@ static const guint8 pair_erase_partition_ids[] = { 1, 2, 5, 6, 4 };
  *   [id:1][type:1][access_lvl:2LE][offset:4LE][size:4LE][zeros:4][SHA256:32]
  */
 void validity_pair_serialize_partition (const ValidityPartition *part,
-                                       guint8                  *out);
+                                        guint8                  *out);
 
 /**
  * validity_pair_build_partition_flash_cmd:
@@ -277,13 +277,13 @@ typedef enum {
 } ValidityPairSsmState;
 
 /* CMD 0x1a (cleanups/commit) */
-#define VCSFW_CMD_CLEANUPS  0x1a
+#define VCSFW_CMD_CLEANUPS 0x1a
 
 /* CMD 0x50 (get ECDH server params after partition_flash) */
-#define VCSFW_CMD_GET_ECDH  0x50
+#define VCSFW_CMD_GET_ECDH 0x50
 
 /* Reboot: 0x05 0x02 0x00 */
-#define VCSFW_CMD_REBOOT    0x05
+#define VCSFW_CMD_REBOOT 0x05
 
 /**
  * validity_pair_ssm_new:

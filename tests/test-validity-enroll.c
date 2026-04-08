@@ -56,6 +56,22 @@ build_block (guint16 tag, const guint8 *payload, guint16 payload_len,
   return buf;
 }
 
+/* Wrap raw block data with the 2-byte declared_len prefix the parser expects:
+ *   [declared_len:2LE][blocks...]
+ * declared_len = blocks_len (total size of all concatenated blocks). */
+static guint8 *
+wrap_response (const guint8 *blocks, gsize blocks_len, gsize *out_len)
+{
+  *out_len = 2 + blocks_len;
+
+  guint8 *buf = g_malloc (*out_len);
+
+  FP_WRITE_UINT16_LE (buf, (guint16) blocks_len);
+  if (blocks && blocks_len > 0)
+    memcpy (buf + 2, blocks, blocks_len);
+  return buf;
+}
+
 /* ================================================================
  * T8.1: parse empty data — returns TRUE, all fields NULL
  * ================================================================ */
@@ -65,10 +81,8 @@ test_parse_empty (void)
   EnrollmentUpdateResult result;
   gboolean ok = parse_enrollment_update_response (NULL, 0, &result);
 
-  g_assert_true (ok);
-  g_assert_null (result.header);
-  g_assert_null (result.template_data);
-  g_assert_null (result.tid);
+  /* Empty data (len < 2) → parser returns FALSE */
+  g_assert_false (ok);
 }
 
 /* ================================================================
@@ -79,11 +93,13 @@ test_parse_template_block (void)
 {
   guint8 payload[] = { 0xDE, 0xAD, 0xBE, 0xEF };
   gsize block_len;
-  g_autofree guint8 *data = build_block (0, payload, sizeof (payload),
-                                         &block_len);
+  g_autofree guint8 *block = build_block (0, payload, sizeof (payload),
+                                          &block_len);
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (block, block_len, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, block_len, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   g_assert_nonnull (result.template_data);
@@ -102,11 +118,13 @@ test_parse_header_block (void)
 {
   guint8 payload[] = { 0x01, 0x02, 0x03 };
   gsize block_len;
-  g_autofree guint8 *data = build_block (1, payload, sizeof (payload),
-                                         &block_len);
+  g_autofree guint8 *block = build_block (1, payload, sizeof (payload),
+                                          &block_len);
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (block, block_len, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, block_len, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   g_assert_nonnull (result.header);
@@ -126,11 +144,13 @@ test_parse_tid_block (void)
 {
   guint8 payload[] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
   gsize block_len;
-  g_autofree guint8 *data = build_block (3, payload, sizeof (payload),
-                                         &block_len);
+  g_autofree guint8 *block = build_block (3, payload, sizeof (payload),
+                                          &block_len);
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (block, block_len, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, block_len, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   g_assert_nonnull (result.tid);
@@ -160,15 +180,19 @@ test_parse_multiple_blocks (void)
   g_autofree guint8 *tid = build_block (3, tid_payload,
                                         sizeof (tid_payload), &tid_len);
 
-  /* Concatenate all three blocks */
-  gsize total = tmpl_len + hdr_len + tid_len;
-  g_autofree guint8 *data = g_malloc (total);
-  memcpy (data, tmpl, tmpl_len);
-  memcpy (data + tmpl_len, hdr, hdr_len);
-  memcpy (data + tmpl_len + hdr_len, tid, tid_len);
+  /* Concatenate all three blocks, then wrap with length prefix */
+  gsize blocks_total = tmpl_len + hdr_len + tid_len;
+  g_autofree guint8 *blocks = g_malloc (blocks_total);
+
+  memcpy (blocks, tmpl, tmpl_len);
+  memcpy (blocks + tmpl_len, hdr, hdr_len);
+  memcpy (blocks + tmpl_len + hdr_len, tid, tid_len);
+
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (blocks, blocks_total, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, total, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   g_assert_nonnull (result.template_data);
@@ -187,14 +211,21 @@ test_parse_multiple_blocks (void)
 static void
 test_parse_truncated (void)
 {
-  guint8 payload[] = { 0xAA };
-  gsize block_len;
-  g_autofree guint8 *data = build_block (0, payload, sizeof (payload),
-                                         &block_len);
+  /* Build a response where the declared length is consistent with data_len
+   * but the block content is too short for a full block to be parsed.
+   * declared_len = 6, so data = [06 00][tag:2][len:2][2 more bytes]
+   * The block_size = MAGIC_LEN + len will exceed 8 for any len > 0,
+   * so the parser's "pos + block_size > data_len" check will skip it. */
+  guint8 data[8];
 
-  /* Pass data_len shorter than block_size so the block can't be read */
+  FP_WRITE_UINT16_LE (data, 6);        /* declared_len = 6 */
+  FP_WRITE_UINT16_LE (data + 2, 0);    /* tag = 0 (template) */
+  FP_WRITE_UINT16_LE (data + 4, 10);   /* len = 10 → block_size = MAGIC_LEN + 10 > 8 */
+  data[6] = 0;
+  data[7] = 0;
+
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, 10, &result);
+  gboolean ok = parse_enrollment_update_response (data, sizeof (data), &result);
 
   g_assert_true (ok);
   /* No fields should be populated since the block was truncated */
@@ -211,11 +242,13 @@ test_parse_unknown_tag (void)
 {
   guint8 payload[] = { 0x99 };
   gsize block_len;
-  g_autofree guint8 *data = build_block (42, payload, sizeof (payload),
-                                         &block_len);
+  g_autofree guint8 *block = build_block (42, payload, sizeof (payload),
+                                          &block_len);
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (block, block_len, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, block_len, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   g_assert_null (result.template_data);
@@ -230,6 +263,7 @@ static void
 test_result_clear (void)
 {
   EnrollmentUpdateResult result;
+
   result.header = g_malloc (10);
   result.header_len = 10;
   result.template_data = g_malloc (20);
@@ -254,10 +288,12 @@ static void
 test_parse_zero_length_payload (void)
 {
   gsize block_len;
-  g_autofree guint8 *data = build_block (1, NULL, 0, &block_len);
+  g_autofree guint8 *block = build_block (1, NULL, 0, &block_len);
+  gsize resp_len;
+  g_autofree guint8 *data = wrap_response (block, block_len, &resp_len);
 
   EnrollmentUpdateResult result;
-  gboolean ok = parse_enrollment_update_response (data, block_len, &result);
+  gboolean ok = parse_enrollment_update_response (data, resp_len, &result);
 
   g_assert_true (ok);
   /* Tag 1 with len=0: header should be NULL (len > 0 check in parser) */
@@ -270,23 +306,23 @@ main (int argc, char *argv[])
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/validity/enroll/parse-empty",
-                    test_parse_empty);
+                   test_parse_empty);
   g_test_add_func ("/validity/enroll/parse-template-block",
-                    test_parse_template_block);
+                   test_parse_template_block);
   g_test_add_func ("/validity/enroll/parse-header-block",
-                    test_parse_header_block);
+                   test_parse_header_block);
   g_test_add_func ("/validity/enroll/parse-tid-block",
-                    test_parse_tid_block);
+                   test_parse_tid_block);
   g_test_add_func ("/validity/enroll/parse-multiple-blocks",
-                    test_parse_multiple_blocks);
+                   test_parse_multiple_blocks);
   g_test_add_func ("/validity/enroll/parse-truncated",
-                    test_parse_truncated);
+                   test_parse_truncated);
   g_test_add_func ("/validity/enroll/parse-unknown-tag",
-                    test_parse_unknown_tag);
+                   test_parse_unknown_tag);
   g_test_add_func ("/validity/enroll/result-clear",
-                    test_result_clear);
+                   test_result_clear);
   g_test_add_func ("/validity/enroll/parse-zero-length-payload",
-                    test_parse_zero_length_payload);
+                   test_parse_zero_length_payload);
 
   return g_test_run ();
 }

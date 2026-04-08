@@ -80,10 +80,10 @@ typedef struct
 } ValidityDeviceDesc;
 
 /* Number of flash partition entries in the standard layout */
-#define VALIDITY_FLASH_NUM_PARTITIONS  5
+#define VALIDITY_FLASH_NUM_PARTITIONS 5
 
 /* Partition signature size (RSA-2048) */
-#define VALIDITY_PARTITION_SIG_SIZE    256
+#define VALIDITY_PARTITION_SIG_SIZE 256
 
 /* Look up device descriptor by ValidityDeviceType enum.
  * Returns NULL if dev_type is out of range. */

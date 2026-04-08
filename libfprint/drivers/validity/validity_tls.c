@@ -93,6 +93,7 @@ validity_tls_prf (const guint8 *secret,
 
   /* A(1) = HMAC(secret, seed) */
   EVP_MAC_CTX *ctx = EVP_MAC_CTX_new (mac);
+
   EVP_MAC_init (ctx, secret, secret_len, prf_params);
   EVP_MAC_update (ctx, seed, seed_len);
   EVP_MAC_final (ctx, a, &hmac_len, sizeof (a));
@@ -174,6 +175,7 @@ validity_tls_derive_psk (ValidityTlsState *tls)
 {
   g_autofree gchar *product_name = NULL;
   g_autofree gchar *product_serial = NULL;
+
   g_autoptr(GError) error_name = NULL;
   g_autoptr(GError) error_serial = NULL;
 
@@ -400,6 +402,7 @@ validity_tls_wrap_app_data (ValidityTlsState *tls,
   /* Sign: plaintext || HMAC(sign_key, hdr || plaintext) */
   gsize signed_len = cmd_len + TLS_HMAC_SIZE;
   guint8 *signed_data = g_malloc (signed_len);
+
   memcpy (signed_data, cmd, cmd_len);
   tls_hmac_sign (tls->sign_key, TLS_CONTENT_APP_DATA,
                  cmd, cmd_len, signed_data + cmd_len);
@@ -974,6 +977,7 @@ hs_append_msg (GByteArray *buf, GChecksum *hash,
                guint8 type, const guint8 *body, gsize body_len)
 {
   guint8 hdr[4];
+
   hdr[0] = type;
   hdr[1] = (body_len >> 16) & 0xff;
   hdr[2] = (body_len >> 8) & 0xff;
@@ -1172,7 +1176,7 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
                     const guint8 *after_sessid = after_random + 1 + sess_id_len;
 
                     guint16 suite = ((guint16) after_sessid[0] << 8) |
-                                   after_sessid[1];
+                                    after_sessid[1];
                     if (suite != TLS_CS_ECDH_ECDSA_AES256_CBC_SHA)
                       {
                         g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
@@ -1238,6 +1242,7 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   /* ---- Generate ephemeral ECDH key pair ---- */
   EVP_PKEY *params_key = NULL;
   EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL);
+
   EVP_PKEY_keygen_init (pctx);
   OSSL_PARAM gen_params[] = {
     OSSL_PARAM_utf8_string (OSSL_PKEY_PARAM_GROUP_NAME, (char *) "prime256v1", 0),
@@ -1280,7 +1285,8 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   }
   {
     GChecksum *hc = g_checksum_copy (tls->handshake_hash);
-    guint8 hd[32]; gsize hl = 32;
+    guint8 hd[32];
+    gsize hl = 32;
     g_checksum_get_digest (hc, hd, &hl);
     g_checksum_free (hc);
     GString *hex = g_string_new ("TLS hash after srv: ");
@@ -1369,7 +1375,8 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     g_byte_array_free (wrapped2, TRUE);
     {
       GChecksum *hc = g_checksum_copy (tls->handshake_hash);
-      guint8 hd[32]; gsize hl = 32;
+      guint8 hd[32];
+      gsize hl = 32;
       g_checksum_get_digest (hc, hd, &hl);
       g_checksum_free (hc);
       GString *hex = g_string_new ("TLS hash after cert: ");
@@ -1404,7 +1411,8 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
                    TLS_HS_CLIENT_KEY_EXCHANGE, kex_body, kex_body_len);
     {
       GChecksum *hc = g_checksum_copy (tls->handshake_hash);
-      guint8 hd[32]; gsize hl = 32;
+      guint8 hd[32];
+      gsize hl = 32;
       g_checksum_get_digest (hc, hd, &hl);
       g_checksum_free (hc);
       GString *hex = g_string_new ("TLS hash after kex: ");
@@ -1748,8 +1756,8 @@ validity_tls_flash_read_run_state (FpiSsm   *ssm,
       if (!self->cmd_response_data || self->cmd_response_len == 0)
         {
           fpi_ssm_mark_failed (ssm,
-            fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-              "TLS flash read: empty response"));
+                               fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                         "TLS flash read: empty response"));
           return;
         }
 
@@ -1851,8 +1859,8 @@ validity_tls_handshake_run_state (FpiSsm   *ssm,
         if (!self->cmd_response_data)
           {
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                "TLS handshake: no ServerHello response"));
+                                 fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                           "TLS handshake: no ServerHello response"));
             return;
           }
 
@@ -1896,8 +1904,8 @@ validity_tls_handshake_run_state (FpiSsm   *ssm,
         if (!self->cmd_response_data)
           {
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                "TLS handshake: no ServerFinish response"));
+                                 fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                           "TLS handshake: no ServerFinish response"));
             return;
           }
 

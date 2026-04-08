@@ -387,13 +387,9 @@ validity_device_info_lookup (guint16 major,
       guint8 masked_ver = entry->version & entry->version_mask;
 
       if (version == 0 || masked_ver == 0)
-        {
-          fuzzy_match = entry;
-        }
+        fuzzy_match = entry;
       else if ((guint8) version == masked_ver)
-        {
-          return entry;
-        }
+        return entry;
     }
 
   return fuzzy_match;
@@ -407,10 +403,8 @@ const ValiditySensorTypeInfo *
 validity_sensor_type_info_lookup (guint16 sensor_type)
 {
   for (gsize i = 0; i < SENSOR_TYPE_INFO_TABLE_LEN; i++)
-    {
-      if (sensor_type_info_table[i].sensor_type == sensor_type)
-        return &sensor_type_info_table[i];
-    }
+    if (sensor_type_info_table[i].sensor_type == sensor_type)
+      return &sensor_type_info_table[i];
 
   return NULL;
 }

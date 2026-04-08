@@ -28,9 +28,9 @@
 /* ---- VcsfwCmdData lifecycle ---- */
 
 VcsfwCmdData *
-vcsfw_cmd_data_new (const guint8     *cmd,
-                    gsize             cmd_len,
-                    VcsfwCmdCallback  callback)
+vcsfw_cmd_data_new (const guint8    *cmd,
+                    gsize            cmd_len,
+                    VcsfwCmdCallback callback)
 {
   VcsfwCmdData *data = g_new0 (VcsfwCmdData, 1);
 
@@ -186,7 +186,7 @@ vcsfw_cmd_send (FpiDeviceValidity *self,
   cmd_data = vcsfw_cmd_data_new (cmd, cmd_len, callback);
 
   ssm = fpi_ssm_new (FP_DEVICE (self), vcsfw_cmd_run_state,
-                      VCSFW_CMD_STATE_NUM_STATES);
+                     VCSFW_CMD_STATE_NUM_STATES);
   fpi_ssm_set_data (ssm, cmd_data, vcsfw_cmd_data_free);
 
   self->cmd_ssm = ssm;
@@ -286,11 +286,13 @@ tls_cmd_receive_cb (FpiUsbTransfer *transfer,
   g_free (decrypted);
 
   if (cmd_data->callback)
-    cmd_data->callback (self,
-                        self->cmd_response_data,
-                        self->cmd_response_len,
-                        status,
-                        NULL);
+    {
+      cmd_data->callback (self,
+                          self->cmd_response_data,
+                          self->cmd_response_len,
+                          status,
+                          NULL);
+    }
 
   fpi_ssm_mark_completed (transfer->ssm);
 }
@@ -358,7 +360,7 @@ vcsfw_tls_cmd_send (FpiDeviceValidity *self,
   cmd_data = vcsfw_cmd_data_new (cmd, cmd_len, callback);
 
   ssm = fpi_ssm_new (FP_DEVICE (self), vcsfw_tls_cmd_run_state,
-                      VCSFW_TLS_CMD_STATE_NUM_STATES);
+                     VCSFW_TLS_CMD_STATE_NUM_STATES);
   fpi_ssm_set_data (ssm, cmd_data, vcsfw_cmd_data_free);
 
   self->cmd_ssm = ssm;
@@ -372,8 +374,8 @@ vcsfw_tls_cmd_send (FpiDeviceValidity *self,
 /* ---- GET_VERSION (cmd 0x01) response parser ---- */
 
 gboolean
-vcsfw_parse_version (const guint8       *data,
-                     gsize               data_len,
+vcsfw_parse_version (const guint8        *data,
+                     gsize                data_len,
                      ValidityVersionInfo *info)
 {
   FpiByteReader reader;

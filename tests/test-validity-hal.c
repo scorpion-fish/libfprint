@@ -40,7 +40,9 @@ static void
 test_hal_lookup_by_pid (void)
 {
   /* All 4 supported devices */
-  struct { guint16 vid; guint16 pid; } devices[] = {
+  struct { guint16 vid;
+           guint16 pid;
+  } devices[] = {
     { 0x138a, 0x0090 },
     { 0x138a, 0x0097 },
     { 0x06cb, 0x009a },
@@ -64,6 +66,7 @@ static void
 test_hal_lookup_invalid (void)
 {
   const ValidityDeviceDesc *desc = validity_hal_device_lookup (99);
+
   g_assert_null (desc);
 }
 
@@ -75,6 +78,7 @@ test_hal_lookup_by_pid_invalid (void)
 {
   const ValidityDeviceDesc *desc =
     validity_hal_device_lookup_by_pid (0x1234, 0x5678);
+
   g_assert_null (desc);
 }
 
@@ -113,6 +117,7 @@ static void
 test_hal_pid_0090_specifics (void)
 {
   const ValidityDeviceDesc *desc = validity_hal_device_lookup (VALIDITY_DEV_90);
+
   g_assert_nonnull (desc);
 
   /* 0090 has no init_hardcoded_clean_slate */
@@ -190,6 +195,7 @@ test_hal_blob_sizes (void)
 {
   const ValidityDeviceDesc *desc_9a =
     validity_hal_device_lookup (VALIDITY_DEV_9A);
+
   g_assert_nonnull (desc_9a);
 
   /* 009a blobs: init=581, clean_slate=741, reset=12037, dbe=3621 */
@@ -218,6 +224,7 @@ test_hal_lookup_consistency (void)
     validity_hal_device_lookup (VALIDITY_DEV_9A);
   const ValidityDeviceDesc *by_pid =
     validity_hal_device_lookup_by_pid (0x06cb, 0x009a);
+
   g_assert_true (by_type == by_pid);
 }
 
@@ -227,25 +234,25 @@ main (int argc, char *argv[])
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/validity/hal/lookup-all-types",
-                    test_hal_lookup_all_types);
+                   test_hal_lookup_all_types);
   g_test_add_func ("/validity/hal/lookup-by-pid",
-                    test_hal_lookup_by_pid);
+                   test_hal_lookup_by_pid);
   g_test_add_func ("/validity/hal/lookup-invalid",
-                    test_hal_lookup_invalid);
+                   test_hal_lookup_invalid);
   g_test_add_func ("/validity/hal/lookup-by-pid-invalid",
-                    test_hal_lookup_by_pid_invalid);
+                   test_hal_lookup_by_pid_invalid);
   g_test_add_func ("/validity/hal/blobs-present",
-                    test_hal_blobs_present);
+                   test_hal_blobs_present);
   g_test_add_func ("/validity/hal/pid-0090-specifics",
-                    test_hal_pid_0090_specifics);
+                   test_hal_pid_0090_specifics);
   g_test_add_func ("/validity/hal/clean-slate-present",
-                    test_hal_clean_slate_present);
+                   test_hal_clean_slate_present);
   g_test_add_func ("/validity/hal/flash-layout",
-                    test_hal_flash_layout);
+                   test_hal_flash_layout);
   g_test_add_func ("/validity/hal/blob-sizes",
-                    test_hal_blob_sizes);
+                   test_hal_blob_sizes);
   g_test_add_func ("/validity/hal/lookup-consistency",
-                    test_hal_lookup_consistency);
+                   test_hal_lookup_consistency);
 
   return g_test_run ();
 }

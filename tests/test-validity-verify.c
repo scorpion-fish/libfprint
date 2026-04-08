@@ -52,11 +52,11 @@ build_tlv_entry (guint8 *buf, guint16 tag, const guint8 *data, guint16 len)
  *   total_len(2LE) | TLV entries...
  * ================================================================ */
 static guint8 *
-build_match_payload (guint32  user_dbid,
-                     guint16  subtype,
+build_match_payload (guint32       user_dbid,
+                     guint16       subtype,
                      const guint8 *hash,
-                     gsize    hash_len,
-                     gsize   *out_len)
+                     gsize         hash_len,
+                     gsize        *out_len)
 {
   /* Max size: 2 (total_len) + 3 entries × (4 header + max data) */
   guint8 *buf = g_new0 (guint8, 256);
@@ -64,6 +64,7 @@ build_match_payload (guint32  user_dbid,
 
   /* Tag 1: user_dbid (4 bytes LE) */
   guint8 dbid_data[4];
+
   FP_WRITE_UINT32_LE (dbid_data, user_dbid);
   pos += build_tlv_entry (&buf[pos], 1, dbid_data, 4);
 
@@ -128,6 +129,7 @@ test_parse_match_result_multi_tags (void)
 
   /* Tag 3 first: subtype = 7 */
   guint8 sub[2];
+
   FP_WRITE_UINT16_LE (sub, 7);
   pos += build_tlv_entry (&buf[pos], 3, sub, 2);
 
@@ -188,6 +190,7 @@ test_parse_match_result_truncated (void)
   /* Only 1 byte — too short for total_len */
   guint8 buf1[1] = { 0x05 };
   ValidityMatchResult result = { 0 };
+
   g_assert_false (validity_parse_match_result (buf1, 1, &result));
 
   /* total_len says 20 but only 6 bytes follow (partial TLV entry) */
@@ -218,6 +221,7 @@ test_parse_match_result_unknown_tags (void)
 
   /* Unknown tag 99 with 2 bytes of data */
   guint8 unk[] = { 0x42, 0x43 };
+
   pos += build_tlv_entry (&buf[pos], 99, unk, 2);
 
   /* Tag 1: user_dbid = 0x0042 */
@@ -481,6 +485,7 @@ static void
 test_match_result_clear (void)
 {
   ValidityMatchResult result = { 0 };
+
   result.matched = TRUE;
   result.user_dbid = 42;
   result.subtype = 5;
@@ -503,49 +508,49 @@ main (int argc, char *argv[])
 
   /* R1: parse_match_result regression tests (Issue #1: dead while loop) */
   g_test_add_func ("/validity/verify/parse_match_result_valid",
-                    test_parse_match_result_valid);
+                   test_parse_match_result_valid);
   g_test_add_func ("/validity/verify/parse_match_result_multi_tags",
-                    test_parse_match_result_multi_tags);
+                   test_parse_match_result_multi_tags);
   g_test_add_func ("/validity/verify/parse_match_result_empty",
-                    test_parse_match_result_empty);
+                   test_parse_match_result_empty);
   g_test_add_func ("/validity/verify/parse_match_result_truncated",
-                    test_parse_match_result_truncated);
+                   test_parse_match_result_truncated);
   g_test_add_func ("/validity/verify/parse_match_result_unknown_tags",
-                    test_parse_match_result_unknown_tags);
+                   test_parse_match_result_unknown_tags);
   g_test_add_func ("/validity/verify/match_result_clear",
-                    test_match_result_clear);
+                   test_match_result_clear);
 
   /* R2: identity builder NULL regression (Issue #2: NULL crash) */
   g_test_add_func ("/validity/verify/build_identity_null",
-                    test_build_identity_null);
+                   test_build_identity_null);
   g_test_add_func ("/validity/verify/build_identity_valid_uuid",
-                    test_build_identity_valid_uuid);
+                   test_build_identity_valid_uuid);
 
   /* R3: gallery matching by subtype (Issue #3: always returned first) */
   g_test_add_func ("/validity/verify/gallery_match_by_subtype",
-                    test_gallery_match_by_subtype);
+                   test_gallery_match_by_subtype);
   g_test_add_func ("/validity/verify/gallery_match_fallback",
-                    test_gallery_match_fallback);
+                   test_gallery_match_fallback);
   g_test_add_func ("/validity/verify/gallery_match_empty",
-                    test_gallery_match_empty);
+                   test_gallery_match_empty);
 
   /* R4: struct field separation (Issue #4: field abuse) */
   g_test_add_func ("/validity/verify/struct_separate_fields",
-                    test_struct_separate_fields);
+                   test_struct_separate_fields);
 
   /* R5: del_record command format (Issue #5: delete SSM non-functional) */
   g_test_add_func ("/validity/verify/del_record_format",
-                    test_del_record_format);
+                   test_del_record_format);
 
   /* R6: match_finger single allocation (Issue #6: double alloc) */
   g_test_add_func ("/validity/verify/match_finger_size",
-                    test_match_finger_size);
+                   test_match_finger_size);
 
   /* R7: clear/delete storage SSM states (Issue #7: stub) */
   g_test_add_func ("/validity/verify/clear_storage_states",
-                    test_clear_storage_states_exist);
+                   test_clear_storage_states_exist);
   g_test_add_func ("/validity/verify/delete_states",
-                    test_delete_states_exist);
+                   test_delete_states_exist);
 
   return g_test_run ();
 }

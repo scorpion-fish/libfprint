@@ -33,38 +33,38 @@
 /* ================================================================
  * Database record types (from python-validity observation)
  * ================================================================ */
-#define VALIDITY_DB_RECORD_TYPE_STORAGE  4
-#define VALIDITY_DB_RECORD_TYPE_USER     5
-#define VALIDITY_DB_RECORD_TYPE_FINGER   6
-#define VALIDITY_DB_RECORD_TYPE_DATA     8
+#define VALIDITY_DB_RECORD_TYPE_STORAGE 4
+#define VALIDITY_DB_RECORD_TYPE_USER 5
+#define VALIDITY_DB_RECORD_TYPE_FINGER 6
+#define VALIDITY_DB_RECORD_TYPE_DATA 8
 
 /* Identity type used in record payloads */
-#define VALIDITY_IDENTITY_TYPE_SID       3
+#define VALIDITY_IDENTITY_TYPE_SID 3
 
 /* Minimum size for encoded identity (Windows union minimum = 0x4c) */
-#define VALIDITY_IDENTITY_MIN_SIZE       0x4C
+#define VALIDITY_IDENTITY_MIN_SIZE 0x4C
 
 /* Storage name used by the sensor's DB */
-#define VALIDITY_STORAGE_NAME           "StgWindsor"
+#define VALIDITY_STORAGE_NAME "StgWindsor"
 
 /* Flash partition for calibration data */
-#define VALIDITY_FLASH_CALIBRATION_PARTITION  6
+#define VALIDITY_FLASH_CALIBRATION_PARTITION 6
 
 /* Clean slate flash header magic */
-#define VALIDITY_CLEAN_SLATE_MAGIC       0x5002
+#define VALIDITY_CLEAN_SLATE_MAGIC 0x5002
 
 /* ================================================================
  * DB Info — returned by cmd 0x45
  * ================================================================ */
 typedef struct
 {
-  guint32 unknown1;    /* Always 1 */
-  guint32 unknown0;    /* Always 0 */
-  guint32 total;       /* Partition size */
-  guint32 used;        /* Used (not deleted) */
-  guint32 free_space;  /* Unallocated space */
-  guint16 records;     /* Total number, including deleted */
-  guint16 n_roots;     /* Number of root records */
+  guint32  unknown1;   /* Always 1 */
+  guint32  unknown0;   /* Always 0 */
+  guint32  total;      /* Partition size */
+  guint32  used;       /* Used (not deleted) */
+  guint32  free_space; /* Unallocated space */
+  guint16  records;    /* Total number, including deleted */
+  guint16  n_roots;    /* Number of root records */
   guint16 *roots;      /* Root record IDs (owned, g_free) */
 } ValidityDbInfo;
 
@@ -111,11 +111,11 @@ typedef struct
  * ================================================================ */
 typedef struct
 {
-  guint16  dbid;
-  guint16  type;
-  guint16  storage;
-  guint8  *value;      /* owned, g_free */
-  gsize    value_len;
+  guint16 dbid;
+  guint16 type;
+  guint16 storage;
+  guint8 *value;       /* owned, g_free */
+  gsize   value_len;
 } ValidityDbRecord;
 
 /* ================================================================
@@ -129,11 +129,11 @@ typedef struct
 
 typedef struct
 {
-  guint16               dbid;
-  guint16               type;
-  guint16               storage;
-  guint16               child_count;
-  ValidityRecordChild  *children;  /* owned array */
+  guint16              dbid;
+  guint16              type;
+  guint16              storage;
+  guint16              child_count;
+  ValidityRecordChild *children;   /* owned array */
 } ValidityRecordChildren;
 
 /* ================================================================
@@ -168,8 +168,8 @@ guint8 *validity_db_build_cmd_get_user_storage (const gchar *name,
                                                 gsize       *out_len);
 
 /* cmd 0x4A: Get user by dbid */
-guint8 *validity_db_build_cmd_get_user (guint16  dbid,
-                                        gsize   *out_len);
+guint8 *validity_db_build_cmd_get_user (guint16 dbid,
+                                        gsize  *out_len);
 
 /* cmd 0x4A: Lookup user by identity within a storage */
 guint8 *validity_db_build_cmd_lookup_user (guint16       storage_dbid,
@@ -178,12 +178,12 @@ guint8 *validity_db_build_cmd_lookup_user (guint16       storage_dbid,
                                            gsize        *out_len);
 
 /* cmd 0x49: Get record value */
-guint8 *validity_db_build_cmd_get_record_value (guint16  dbid,
-                                                gsize   *out_len);
+guint8 *validity_db_build_cmd_get_record_value (guint16 dbid,
+                                                gsize  *out_len);
 
 /* cmd 0x46: Get record children */
-guint8 *validity_db_build_cmd_get_record_children (guint16  dbid,
-                                                   gsize   *out_len);
+guint8 *validity_db_build_cmd_get_record_children (guint16 dbid,
+                                                   gsize  *out_len);
 
 /* cmd 0x47: New record */
 guint8 *validity_db_build_cmd_new_record (guint16       parent,
@@ -194,8 +194,8 @@ guint8 *validity_db_build_cmd_new_record (guint16       parent,
                                           gsize        *out_len);
 
 /* cmd 0x48: Delete record */
-guint8 *validity_db_build_cmd_del_record (guint16  dbid,
-                                          gsize   *out_len);
+guint8 *validity_db_build_cmd_del_record (guint16 dbid,
+                                          gsize  *out_len);
 
 /* cmd 0x1a: Call cleanups (commit pending writes) */
 guint8 *validity_db_build_cmd_call_cleanups (gsize *out_len);
@@ -211,21 +211,21 @@ gboolean validity_db_parse_info (const guint8   *data,
                                  gsize           data_len,
                                  ValidityDbInfo *out);
 
-gboolean validity_db_parse_user_storage (const guint8         *data,
-                                         gsize                 data_len,
-                                         ValidityUserStorage  *out);
+gboolean validity_db_parse_user_storage (const guint8        *data,
+                                         gsize                data_len,
+                                         ValidityUserStorage *out);
 
-gboolean validity_db_parse_user (const guint8  *data,
-                                 gsize          data_len,
-                                 ValidityUser  *out);
+gboolean validity_db_parse_user (const guint8 *data,
+                                 gsize         data_len,
+                                 ValidityUser *out);
 
-gboolean validity_db_parse_record_value (const guint8      *data,
-                                         gsize              data_len,
-                                         ValidityDbRecord  *out);
+gboolean validity_db_parse_record_value (const guint8     *data,
+                                         gsize             data_len,
+                                         ValidityDbRecord *out);
 
-gboolean validity_db_parse_record_children (const guint8             *data,
-                                            gsize                     data_len,
-                                            ValidityRecordChildren   *out);
+gboolean validity_db_parse_record_children (const guint8           *data,
+                                            gsize                   data_len,
+                                            ValidityRecordChildren *out);
 
 /* cmd 0x47 response: parse new record ID */
 gboolean validity_db_parse_new_record_id (const guint8 *data,
@@ -268,8 +268,8 @@ guint8 *validity_db_build_cmd_create_enrollment (gboolean start,
                                                  gsize   *out_len);
 
 /* cmd 0x68: Enrollment update start */
-guint8 *validity_db_build_cmd_enrollment_update_start (guint32  key,
-                                                       gsize   *out_len);
+guint8 *validity_db_build_cmd_enrollment_update_start (guint32 key,
+                                                       gsize  *out_len);
 
 /* cmd 0x6B: Enrollment update (with template data) */
 guint8 *validity_db_build_cmd_enrollment_update (const guint8 *prev_data,
@@ -300,4 +300,5 @@ guint8 *validity_db_build_cmd_match_cleanup (gsize *out_len);
  * db_write_enable blob access
  * ================================================================ */
 
-const guint8 *validity_db_get_write_enable_blob (guint dev_type, gsize *out_len);
+const guint8 *validity_db_get_write_enable_blob (guint  dev_type,
+                                                 gsize *out_len);

@@ -34,6 +34,7 @@ test_parse_flash_info_valid (void)
    * [jid0:2LE][jid1:2LE][blocks:2LE][unknown0:2LE][blocksize:2LE]
    * [unknown1:2LE][pcnt:2LE] = 14 bytes minimum */
   guint8 data[14];
+
   memset (data, 0, sizeof (data));
 
   /* jid0=0x01, jid1=0x02, blocks=0x1000, unknown0=0, blocksize=0x100,
@@ -65,6 +66,7 @@ static void
 test_parse_flash_info_needs_pairing (void)
 {
   guint8 data[14];
+
   memset (data, 0, sizeof (data));
 
   FP_WRITE_UINT16_LE (data + 0, 0x0001);
@@ -89,6 +91,7 @@ static void
 test_parse_flash_info_too_short (void)
 {
   guint8 data[10];  /* less than 14 bytes */
+
   memset (data, 0, sizeof (data));
 
   ValidityFlashIcParams ic;
@@ -114,6 +117,7 @@ test_serialize_partition (void)
   };
 
   guint8 out[VALIDITY_PARTITION_ENTRY_SIZE];
+
   validity_pair_serialize_partition (&part, out);
 
   /* Check first 12 bytes: id(1) type(1) access_lvl(2LE) offset(4LE) size(4LE) */
@@ -147,6 +151,7 @@ static void
 test_make_cert_size (void)
 {
   guint8 pub_x[32], pub_y[32];
+
   RAND_bytes (pub_x, 32);
   RAND_bytes (pub_y, 32);
 
@@ -205,8 +210,8 @@ test_encrypt_key_structure (void)
 
   gsize blob_len;
   g_autofree guint8 *blob = validity_pair_encrypt_key (priv, pub_x, pub_y,
-                                                        enc_key, val_key,
-                                                        &blob_len);
+                                                       enc_key, val_key,
+                                                       &blob_len);
 
   g_assert_nonnull (blob);
   /* Blob format: 0x02(1) + IV(16) + ciphertext(112) + HMAC(32) = 161 */
@@ -231,8 +236,8 @@ test_encrypt_key_hmac_valid (void)
 
   gsize blob_len;
   g_autofree guint8 *blob = validity_pair_encrypt_key (priv, pub_x, pub_y,
-                                                        enc_key, val_key,
-                                                        &blob_len);
+                                                       enc_key, val_key,
+                                                       &blob_len);
 
   g_assert_nonnull (blob);
   g_assert_cmpuint (blob_len, ==, 161);
@@ -260,6 +265,7 @@ test_build_partition_flash_cmd (void)
   /* Use a real device descriptor for the flash layout */
   const ValidityDeviceDesc *desc =
     validity_hal_device_lookup (VALIDITY_DEV_9A);
+
   g_assert_nonnull (desc);
 
   ValidityFlashIcParams flash_ic = {
@@ -295,6 +301,7 @@ static void
 test_build_tls_flash_size (void)
 {
   ValidityPairState state;
+
   validity_pair_state_init (&state);
 
   /* Set up minimal test data */
@@ -344,6 +351,7 @@ static void
 test_build_tls_flash_blocks (void)
 {
   ValidityPairState state;
+
   validity_pair_state_init (&state);
 
   guint8 priv_blob[50];
@@ -388,6 +396,7 @@ static void
 test_pair_state_lifecycle (void)
 {
   ValidityPairState state;
+
   validity_pair_state_init (&state);
 
   g_assert_null (state.client_key);
@@ -408,6 +417,7 @@ static void
 test_pair_state_free_with_resources (void)
 {
   ValidityPairState state;
+
   validity_pair_state_init (&state);
 
   state.server_cert = g_malloc (100);
@@ -447,9 +457,9 @@ test_encrypt_key_different_inputs (void)
 
   gsize len1, len2;
   g_autofree guint8 *blob1 = validity_pair_encrypt_key (priv1, pub_x, pub_y,
-                                                         enc_key, val_key, &len1);
+                                                        enc_key, val_key, &len1);
   g_autofree guint8 *blob2 = validity_pair_encrypt_key (priv2, pub_x, pub_y,
-                                                         enc_key, val_key, &len2);
+                                                        enc_key, val_key, &len2);
 
   g_assert_nonnull (blob1);
   g_assert_nonnull (blob2);
@@ -465,33 +475,33 @@ main (int argc, char *argv[])
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/validity/pair/parse-flash-info-valid",
-                    test_parse_flash_info_valid);
+                   test_parse_flash_info_valid);
   g_test_add_func ("/validity/pair/parse-flash-info-needs-pairing",
-                    test_parse_flash_info_needs_pairing);
+                   test_parse_flash_info_needs_pairing);
   g_test_add_func ("/validity/pair/parse-flash-info-too-short",
-                    test_parse_flash_info_too_short);
+                   test_parse_flash_info_too_short);
   g_test_add_func ("/validity/pair/serialize-partition",
-                    test_serialize_partition);
+                   test_serialize_partition);
   g_test_add_func ("/validity/pair/make-cert-size",
-                    test_make_cert_size);
+                   test_make_cert_size);
   g_test_add_func ("/validity/pair/make-cert-deterministic",
-                    test_make_cert_deterministic);
+                   test_make_cert_deterministic);
   g_test_add_func ("/validity/pair/encrypt-key-structure",
-                    test_encrypt_key_structure);
+                   test_encrypt_key_structure);
   g_test_add_func ("/validity/pair/encrypt-key-hmac-valid",
-                    test_encrypt_key_hmac_valid);
+                   test_encrypt_key_hmac_valid);
   g_test_add_func ("/validity/pair/build-partition-flash-cmd",
-                    test_build_partition_flash_cmd);
+                   test_build_partition_flash_cmd);
   g_test_add_func ("/validity/pair/build-tls-flash-size",
-                    test_build_tls_flash_size);
+                   test_build_tls_flash_size);
   g_test_add_func ("/validity/pair/build-tls-flash-blocks",
-                    test_build_tls_flash_blocks);
+                   test_build_tls_flash_blocks);
   g_test_add_func ("/validity/pair/state-lifecycle",
-                    test_pair_state_lifecycle);
+                   test_pair_state_lifecycle);
   g_test_add_func ("/validity/pair/state-free-with-resources",
-                    test_pair_state_free_with_resources);
+                   test_pair_state_free_with_resources);
   g_test_add_func ("/validity/pair/encrypt-key-different-inputs",
-                    test_encrypt_key_different_inputs);
+                   test_encrypt_key_different_inputs);
 
   return g_test_run ();
 }

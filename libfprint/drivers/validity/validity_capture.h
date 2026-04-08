@@ -46,9 +46,9 @@ typedef enum {
  * ================================================================ */
 typedef struct
 {
-  guint16  type;
-  guint16  size;
-  guint8  *data;     /* owned; g_free() when done */
+  guint16 type;
+  guint16 size;
+  guint8 *data;      /* owned; g_free() when done */
 } ValidityCaptureChunk;
 
 /* ================================================================
@@ -61,28 +61,28 @@ typedef struct
   gsize         capture_prog_len;
 
   /* Geometry derived from SensorTypeInfo + CaptureProg */
-  guint16       lines_per_frame;
-  guint16       bytes_per_line;
+  guint16 lines_per_frame;
+  guint16 bytes_per_line;
 
   /* Calibration parameters (derived from sensor geometry) */
-  guint16       key_calibration_line;
-  guint8        calibration_frames;
-  guint8        calibration_iterations;
+  guint16 key_calibration_line;
+  guint8  calibration_frames;
+  guint8  calibration_iterations;
 
   /* Factory calibration values (from factory_bits subtag 3) */
-  guint8       *factory_calibration_values;
-  gsize         factory_calibration_values_len;
+  guint8 *factory_calibration_values;
+  gsize   factory_calibration_values_len;
 
   /* Optional factory calibration data (from factory_bits subtag 7) */
-  guint8       *factory_calib_data;
-  gsize         factory_calib_data_len;
+  guint8 *factory_calib_data;
+  gsize   factory_calib_data_len;
 
   /* Accumulated calibration data (built during calibration loop) */
-  guint8       *calib_data;
-  gsize         calib_data_len;
+  guint8 *calib_data;
+  gsize   calib_data_len;
 
   /* Whether this is a line_update_type_1 device */
-  gboolean      is_type1_device;
+  gboolean is_type1_device;
 } ValidityCaptureState;
 
 /* ================================================================
@@ -133,21 +133,21 @@ gboolean validity_capture_decode_insn (const guint8 *data,
                                        guint8       *n_operands);
 
 /* Timeslot instruction opcodes */
-#define TST_OP_NOOP           0
-#define TST_OP_END_OF_TABLE   1
-#define TST_OP_RETURN         2
-#define TST_OP_CLEAR_SO       3
-#define TST_OP_END_OF_DATA    4
-#define TST_OP_MACRO          5
-#define TST_OP_ENABLE_RX      6
-#define TST_OP_IDLE_RX        7
-#define TST_OP_ENABLE_SO      8
-#define TST_OP_DISABLE_SO     9
-#define TST_OP_INTERRUPT     10
-#define TST_OP_CALL          11
-#define TST_OP_FEATURES      12
-#define TST_OP_REG_WRITE     13
-#define TST_OP_SAMPLE        14
+#define TST_OP_NOOP 0
+#define TST_OP_END_OF_TABLE 1
+#define TST_OP_RETURN 2
+#define TST_OP_CLEAR_SO 3
+#define TST_OP_END_OF_DATA 4
+#define TST_OP_MACRO 5
+#define TST_OP_ENABLE_RX 6
+#define TST_OP_IDLE_RX 7
+#define TST_OP_ENABLE_SO 8
+#define TST_OP_DISABLE_SO 9
+#define TST_OP_INTERRUPT 10
+#define TST_OP_CALL 11
+#define TST_OP_FEATURES 12
+#define TST_OP_REG_WRITE 13
+#define TST_OP_SAMPLE 14
 #define TST_OP_SAMPLE_REPEAT 15
 
 /*
@@ -178,8 +178,8 @@ gssize validity_capture_find_nth_regwrite (const guint8 *data,
  * multiply it by mult and optionally increment the address.
  * Modifies data in-place. Returns TRUE on success.
  */
-gboolean validity_capture_patch_timeslot_table (guint8 *data,
-                                                gsize   data_len,
+gboolean validity_capture_patch_timeslot_table (guint8  *data,
+                                                gsize    data_len,
                                                 gboolean inc_address,
                                                 guint8   mult);
 
@@ -210,7 +210,7 @@ gboolean validity_capture_patch_timeslot_again (guint8       *data,
  * Returns a newly-allocated buffer (caller must g_free) or NULL on error.
  * Sets out_len to the buffer size.
  */
-guint8 *validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
+guint8 *validity_capture_build_cmd_02 (const ValidityCaptureState   *capture,
                                        const ValiditySensorTypeInfo *type_info,
                                        ValidityCaptureMode           mode,
                                        gsize                        *out_len);
@@ -230,12 +230,12 @@ guint8 *validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
  *
  * Returns TRUE if at least subtag 3 was found.
  */
-gboolean validity_capture_parse_factory_bits (const guint8  *data,
-                                              gsize          data_len,
-                                              guint8       **cal_values,
-                                              gsize         *cal_values_len,
-                                              guint8       **cal_data,
-                                              gsize         *cal_data_len);
+gboolean validity_capture_parse_factory_bits (const guint8 *data,
+                                              gsize         data_len,
+                                              guint8      **cal_values,
+                                              gsize        *cal_values_len,
+                                              guint8      **cal_data,
+                                              gsize        *cal_data_len);
 
 /* ================================================================
  * Frame averaging
@@ -268,11 +268,11 @@ guint8 *validity_capture_average_frames (const guint8 *raw_data,
  * If calib_data is NULL, initializes from the frame.
  * If non-NULL, combines (adds signed values, clips).
  */
-void validity_capture_process_calibration (guint8       **calib_data,
-                                           gsize         *calib_data_len,
-                                           const guint8  *averaged_frame,
-                                           gsize          frame_len,
-                                           guint16        bytes_per_line);
+void validity_capture_process_calibration (guint8      **calib_data,
+                                           gsize        *calib_data_len,
+                                           const guint8 *averaged_frame,
+                                           gsize         frame_len,
+                                           guint16       bytes_per_line);
 
 /*
  * Build the clean slate format for flash persistence.
@@ -353,16 +353,16 @@ const guint8 *validity_capture_glow_end_cmd (gsize *out_len);
  * Returns a pointer to the static blob data and sets out_len.
  * Returns NULL if no matching entry is found.
  */
-const guint8 *validity_capture_prog_lookup (guint8   rom_major,
-                                            guint8   rom_minor,
-                                            guint16  dev_type,
-                                            gsize   *out_len);
+const guint8 *validity_capture_prog_lookup (guint8  rom_major,
+                                            guint8  rom_minor,
+                                            guint16 dev_type,
+                                            gsize  *out_len);
 
 /* ================================================================
  * Capture state lifecycle
  * ================================================================ */
 
-void validity_capture_state_init  (ValidityCaptureState *state);
+void validity_capture_state_init (ValidityCaptureState *state);
 void validity_capture_state_clear (ValidityCaptureState *state);
 
 /*
@@ -379,18 +379,18 @@ gboolean validity_capture_state_setup (ValidityCaptureState         *state,
                                        gsize                         factory_bits_len);
 
 /* Chunk type IDs used in capture programs */
-#define CAPT_CHUNK_REPLY_CONFIG       0x0017
-#define CAPT_CHUNK_FINGER_DETECT      0x0026
-#define CAPT_CHUNK_IMAGE_RECON        0x002e
-#define CAPT_CHUNK_2D_PARAMS          0x002f
-#define CAPT_CHUNK_LINE_UPDATE        0x0030
-#define CAPT_CHUNK_TIMESLOT_2D        0x0034
-#define CAPT_CHUNK_TS_OFFSET          0x0029
-#define CAPT_CHUNK_TS_FD_OFFSET       0x0035
-#define CAPT_CHUNK_LINE_UPDATE_XFORM  0x0043
-#define CAPT_CHUNK_INTERLEAVE         0x0044
-#define CAPT_CHUNK_WTF                0x004e
+#define CAPT_CHUNK_REPLY_CONFIG 0x0017
+#define CAPT_CHUNK_FINGER_DETECT 0x0026
+#define CAPT_CHUNK_IMAGE_RECON 0x002e
+#define CAPT_CHUNK_2D_PARAMS 0x002f
+#define CAPT_CHUNK_LINE_UPDATE 0x0030
+#define CAPT_CHUNK_TIMESLOT_2D 0x0034
+#define CAPT_CHUNK_TS_OFFSET 0x0029
+#define CAPT_CHUNK_TS_FD_OFFSET 0x0035
+#define CAPT_CHUNK_LINE_UPDATE_XFORM 0x0043
+#define CAPT_CHUNK_INTERLEAVE 0x0044
+#define CAPT_CHUNK_WTF 0x004e
 
 /* Capture program cookie for the ACM Config chunk */
-#define CAPT_CHUNK_ACM_CONFIG         0x002a
-#define CAPT_CHUNK_CEM_CONFIG         0x002c
+#define CAPT_CHUNK_ACM_CONFIG 0x002a
+#define CAPT_CHUNK_CEM_CONFIG 0x002c

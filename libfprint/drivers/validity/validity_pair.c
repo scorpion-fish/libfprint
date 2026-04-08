@@ -79,7 +79,7 @@ validity_pair_state_free (ValidityPairState *state)
  *   [partition_entries: count * 12 bytes each]
  * ================================================================ */
 
-#define FLASH_INFO_HEADER_SIZE  14  /* 7 × guint16 */
+#define FLASH_INFO_HEADER_SIZE 14   /* 7 × guint16 */
 
 gboolean
 validity_pair_parse_flash_info (const guint8          *data,
@@ -130,7 +130,7 @@ validity_pair_parse_flash_info (const guint8          *data,
 
 void
 validity_pair_serialize_partition (const ValidityPartition *part,
-                                  guint8                  *out)
+                                   guint8                  *out)
 {
   guint8 entry[12];
 
@@ -286,7 +286,7 @@ derive_hs_signing_key (void)
  * ================================================================ */
 
 /* Certificate body size: 8 + 32 + 36 + 32 + 76 = 184 bytes */
-#define CERT_BODY_SIZE  184
+#define CERT_BODY_SIZE 184
 
 guint8 *
 validity_pair_make_cert (const guint8 *client_public_x,
@@ -362,6 +362,7 @@ validity_pair_encrypt_key (const guint8 *client_private,
 {
   /* Build plaintext: x + y + d = 96 bytes */
   guint8 plaintext[96 + 16]; /* + max PKCS7 padding */
+
   memcpy (plaintext, client_public_x, 32);
   memcpy (plaintext + 32, client_public_y, 32);
   memcpy (plaintext + 64, client_private, 32);
@@ -439,19 +440,20 @@ validity_pair_encrypt_key (const guint8 *client_private,
 
 guint8 *
 validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
-                                        const ValidityFlashLayout   *layout,
-                                        const guint8                *client_public_x,
-                                        const guint8                *client_public_y,
-                                        gsize                       *out_len)
+                                         const ValidityFlashLayout   *layout,
+                                         const guint8                *client_public_x,
+                                         const guint8                *client_public_y,
+                                         gsize                       *out_len)
 {
   /* Build flash IC params body (hdr 0) */
   guint8 ic_body[12];
+
   serialize_flash_params (flash_ic, ic_body);
 
   gsize hdr0_len;
   g_autofree guint8 *hdr0 = build_header (VALIDITY_HDR_FLASH_IC,
-                                           ic_body, sizeof (ic_body),
-                                           &hdr0_len);
+                                          ic_body, sizeof (ic_body),
+                                          &hdr0_len);
 
   /* Build partition table body (hdr 1):
    *   [partition entries (48 bytes each)] + [RSA signature (256 bytes)] */
@@ -460,38 +462,36 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   g_autofree guint8 *ptbl_body = g_malloc0 (ptbl_body_len);
 
   for (gsize i = 0; i < layout->num_partitions; i++)
-    {
-      validity_pair_serialize_partition (&layout->partitions[i],
-                                        ptbl_body + (i * VALIDITY_PARTITION_ENTRY_SIZE));
-    }
+    validity_pair_serialize_partition (&layout->partitions[i],
+                                       ptbl_body + (i * VALIDITY_PARTITION_ENTRY_SIZE));
   memcpy (ptbl_body + (layout->num_partitions * VALIDITY_PARTITION_ENTRY_SIZE),
           layout->partition_sig, layout->partition_sig_len);
 
   gsize hdr1_len;
   g_autofree guint8 *hdr1 = build_header (VALIDITY_HDR_PARTITION_TABLE,
-                                           ptbl_body, ptbl_body_len,
-                                           &hdr1_len);
+                                          ptbl_body, ptbl_body_len,
+                                          &hdr1_len);
 
   /* Build client certificate (hdr 5) */
   gsize cert_len;
   g_autofree guint8 *cert = validity_pair_make_cert (client_public_x,
-                                                      client_public_y,
-                                                      &cert_len);
+                                                     client_public_y,
+                                                     &cert_len);
   if (!cert)
     return NULL;
 
   gsize hdr5_len;
   g_autofree guint8 *hdr5 = build_header (VALIDITY_HDR_CLIENT_CERT,
-                                           cert, cert_len,
-                                           &hdr5_len);
+                                          cert, cert_len,
+                                          &hdr5_len);
 
   /* CA certificate (hdr 3) — from auto-generated constants */
   gsize ca_cert_len = sizeof (ca_cert_hardcoded);
 
   gsize hdr3_len;
   g_autofree guint8 *hdr3 = build_header (VALIDITY_HDR_CA_CERT,
-                                           ca_cert_hardcoded, ca_cert_len,
-                                           &hdr3_len);
+                                          ca_cert_hardcoded, ca_cert_len,
+                                          &hdr3_len);
 
   /* Assemble: [4f 00 00 00 00] + hdr0 + hdr1 + hdr5 + hdr3 */
   gsize cmd_prefix_len = 5;
@@ -502,10 +502,14 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   /* bytes 1..4 are zero (already from g_malloc0) */
 
   gsize offset = cmd_prefix_len;
-  memcpy (cmd + offset, hdr0, hdr0_len); offset += hdr0_len;
-  memcpy (cmd + offset, hdr1, hdr1_len); offset += hdr1_len;
-  memcpy (cmd + offset, hdr5, hdr5_len); offset += hdr5_len;
-  memcpy (cmd + offset, hdr3, hdr3_len); offset += hdr3_len;
+  memcpy (cmd + offset, hdr0, hdr0_len);
+  offset += hdr0_len;
+  memcpy (cmd + offset, hdr1, hdr1_len);
+  offset += hdr1_len;
+  memcpy (cmd + offset, hdr5, hdr5_len);
+  offset += hdr5_len;
+  memcpy (cmd + offset, hdr3, hdr3_len);
+  offset += hdr3_len;
 
   *out_len = total;
   return cmd;
@@ -529,7 +533,7 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
  *   Remaining: 0xff padding to 0x1000
  * ================================================================ */
 
-#define TLS_FLASH_IMAGE_SIZE  0x1000
+#define TLS_FLASH_IMAGE_SIZE 0x1000
 
 static gsize
 append_flash_block (guint8 *buf, gsize offset, guint16 id,
@@ -646,7 +650,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("GET_FLASH_INFO failed: status=0x%04x",
                      self->cmd_response_status);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -657,7 +661,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("Failed to parse flash info");
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -679,7 +683,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
             return;
           }
 
@@ -765,7 +769,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
             return;
           }
 
@@ -780,7 +784,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("No reset_blob available for this device");
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
             return;
           }
 
@@ -797,7 +801,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("reset_blob failed: status=0x%04x",
                      self->cmd_response_status);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
         fpi_ssm_next_state (ssm);
@@ -817,7 +821,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("ECDH key generation failed");
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
             return;
           }
 
@@ -860,7 +864,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("Failed to build partition_flash command");
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
             return;
           }
 
@@ -891,7 +895,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("partition_flash failed: status=0x%04x",
                      self->cmd_response_status);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -953,7 +957,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("CMD 0x50 failed: status=0x%04x",
                      self->cmd_response_status);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -972,7 +976,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("CMD 0x50 response too short: %" G_GSIZE_FORMAT,
                      self->cmd_response_len);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -1015,7 +1019,7 @@ validity_pair_run_state (FpiSsm   *ssm,
         memcpy (pub_uncompressed + 1, x_be, 32);
         memcpy (pub_uncompressed + 33, y_be, 32);
         OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
-                                         pub_uncompressed, 65);
+                                          pub_uncompressed, 65);
 
         OSSL_PARAM *params = OSSL_PARAM_BLD_to_param (bld);
         EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL);
@@ -1029,7 +1033,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           {
             fp_warn ("Failed to build ECDH server public key");
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
 
@@ -1087,7 +1091,7 @@ validity_pair_run_state (FpiSsm   *ssm,
           }
 
         /* Set priv_key — the TLS handshake needs the actual EC private key
-         * (EVP_PKEY*) to sign cert_verify. We have it as ps->client_key. */
+        * (EVP_PKEY*) to sign cert_verify. We have it as ps->client_key. */
         if (self->tls.priv_key)
           EVP_PKEY_free (self->tls.priv_key);
         self->tls.priv_key = EVP_PKEY_dup (ps->client_key);
@@ -1114,10 +1118,8 @@ validity_pair_run_state (FpiSsm   *ssm,
         /* Ignore "nothing to commit" (0x0491) status */
         if (self->cmd_response_status != VCSFW_STATUS_OK &&
             self->cmd_response_status != 0x0491)
-          {
-            fp_warn ("cleanups failed: status=0x%04x",
-                     self->cmd_response_status);
-          }
+          fp_warn ("cleanups failed: status=0x%04x",
+                   self->cmd_response_status);
         fpi_ssm_next_state (ssm);
       }
       break;
@@ -1131,8 +1133,8 @@ validity_pair_run_state (FpiSsm   *ssm,
          * NOTE: do NOT overwrite self->open_ssm here — it must remain
          * pointing to the open SSM for pair_ssm_done to work. */
         FpiSsm *tls_ssm = fpi_ssm_new (dev,
-                                        validity_tls_handshake_run_state,
-                                        TLS_HS_NUM_STATES);
+                                       validity_tls_handshake_run_state,
+                                       TLS_HS_NUM_STATES);
         fpi_ssm_start_subsm (ssm, tls_ssm);
       }
       break;
@@ -1259,7 +1261,7 @@ validity_pair_run_state (FpiSsm   *ssm,
             fp_warn ("write_flash failed: status=0x%04x",
                      self->cmd_response_status);
             fpi_ssm_mark_failed (ssm,
-              fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
             return;
           }
         fpi_ssm_next_state (ssm);

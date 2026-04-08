@@ -41,7 +41,7 @@ validity_capture_split_chunks (const guint8 *data,
                                gsize        *n_chunks)
 {
   GArray *arr;
-  gsize   offset = 0;
+  gsize offset = 0;
 
   g_return_val_if_fail (data != NULL || data_len == 0, NULL);
   g_return_val_if_fail (n_chunks != NULL, NULL);
@@ -81,9 +81,9 @@ validity_capture_merge_chunks (const ValidityCaptureChunk *chunks,
                                gsize                       n_chunks,
                                gsize                      *out_len)
 {
-  gsize   total = 0;
+  gsize total = 0;
   guint8 *buf;
-  gsize   offset = 0;
+  gsize offset = 0;
 
   g_return_val_if_fail (out_len != NULL, NULL);
 
@@ -192,7 +192,7 @@ validity_capture_decode_insn (const guint8 *data,
         return FALSE;
       *opcode = TST_OP_ENABLE_SO;
       *insn_len = 2;
-      operands[0] = ((guint32)(b0 & 1) << 8) | data[1];
+      operands[0] = ((guint32) (b0 & 1) << 8) | data[1];
       *n_operands = 1;
       return TRUE;
     }
@@ -204,7 +204,7 @@ validity_capture_decode_insn (const guint8 *data,
         return FALSE;
       *opcode = TST_OP_DISABLE_SO;
       *insn_len = 2;
-      operands[0] = ((guint32)(b0 & 1) << 8) | data[1];
+      operands[0] = ((guint32) (b0 & 1) << 8) | data[1];
       *n_operands = 1;
       return TRUE;
     }
@@ -250,7 +250,7 @@ validity_capture_decode_insn (const guint8 *data,
         return FALSE;
       *opcode = TST_OP_REG_WRITE;
       *insn_len = 3;
-      operands[0] = (guint32)(b0 & 0x3f) * 4 + 0x80002000;  /* register address */
+      operands[0] = (guint32) (b0 & 0x3f) * 4 + 0x80002000;  /* register address */
       operands[1] = (guint32) data[1] | ((guint32) data[2] << 8);  /* value */
       *n_operands = 2;
       return TRUE;
@@ -294,7 +294,7 @@ validity_capture_find_nth_insn (const guint8 *data,
 
   while (pc < data_len)
     {
-      guint8  opcode, len, n_ops;
+      guint8 opcode, len, n_ops;
       guint32 operands[3];
 
       if (!validity_capture_decode_insn (data + pc, data_len - pc,
@@ -324,7 +324,7 @@ validity_capture_find_nth_regwrite (const guint8 *data,
 
   while (pc < data_len)
     {
-      guint8  opcode, len, n_ops;
+      guint8 opcode, len, n_ops;
       guint32 operands[3];
 
       if (!validity_capture_decode_insn (data + pc, data_len - pc,
@@ -402,7 +402,7 @@ validity_capture_patch_timeslot_again (guint8       *data,
                                        guint16       key_calibration_line)
 {
   gssize call_target = -1;
-  gsize  pc = 0;
+  gsize pc = 0;
   gssize match = -1;
 
   g_return_val_if_fail (data != NULL, FALSE);
@@ -411,7 +411,7 @@ validity_capture_patch_timeslot_again (guint8       *data,
   /* First pass: find the last Call instruction's destination address */
   while (pc < data_len)
     {
-      guint8  opcode, len, n_ops;
+      guint8 opcode, len, n_ops;
       guint32 operands[3];
 
       if (!validity_capture_decode_insn (data + pc, data_len - pc,
@@ -438,7 +438,7 @@ validity_capture_patch_timeslot_again (guint8       *data,
   pc = (gsize) call_target;
   while (pc < data_len)
     {
-      guint8  opcode, len, n_ops;
+      guint8 opcode, len, n_ops;
       guint32 operands[3];
 
       if (!validity_capture_decode_insn (data + pc, data_len - pc,
@@ -477,9 +477,11 @@ validity_capture_patch_timeslot_again (guint8       *data,
 static guint8
 clip_signed (gint x)
 {
-  if (x < -128) x = -128;
-  if (x > 127) x = 127;
-  return (guint8)(x & 0xff);
+  if (x < -128)
+    x = -128;
+  if (x > 127)
+    x = 127;
+  return (guint8) (x & 0xff);
 }
 
 /* Scale a byte value for calibration processing */
@@ -487,6 +489,7 @@ static guint8
 scale_byte (guint8 x)
 {
   gint val = (gint) x - 0x80;
+
   val = val * 10 / 0x22;
   return clip_signed (val);
 }
@@ -497,6 +500,7 @@ add_signed_bytes (guint8 l, guint8 r)
 {
   gint8 sl = (gint8) l;
   gint8 sr = (gint8) r;
+
   return clip_signed ((gint) sl + (gint) sr);
 }
 
@@ -513,11 +517,11 @@ validity_capture_bitpack (const guint8 *values,
                           guint8       *out_v1,
                           gsize        *out_len)
 {
-  guint8  min_val = 0xff, max_val = 0;
-  guint8  useful_bits;
-  guint   max_delta;
-  gsize   total_bits;
-  gsize   total_bytes;
+  guint8 min_val = 0xff, max_val = 0;
+  guint8 useful_bits;
+  guint max_delta;
+  gsize total_bits;
+  gsize total_bytes;
   guint8 *packed;
 
   g_return_val_if_fail (values != NULL && values_len > 0, NULL);
@@ -526,8 +530,10 @@ validity_capture_bitpack (const guint8 *values,
   /* Find min and max */
   for (gsize i = 0; i < values_len; i++)
     {
-      if (values[i] < min_val) min_val = values[i];
-      if (values[i] > max_val) max_val = values[i];
+      if (values[i] < min_val)
+        min_val = values[i];
+      if (values[i] > max_val)
+        max_val = values[i];
     }
 
   max_delta = max_val - min_val;
@@ -610,10 +616,8 @@ get_key_line (const guint8 *calib_data,
           memcpy (key_line, calib_data + key_offset, line_width);
           /* Replace value 5 with 4 (python: [i-1 if i == 5 else i for i in key_line]) */
           for (guint16 i = 0; i < line_width; i++)
-            {
-              if (key_line[i] == 5)
-                key_line[i] = 4;
-            }
+            if (key_line[i] == 5)
+              key_line[i] = 4;
         }
     }
 
@@ -633,13 +637,13 @@ get_key_line (const guint8 *calib_data,
 /* Internal line entry for building Line Update chunks */
 typedef struct
 {
-  guint32  mask;
-  guint32  flags;
-  guint8  *data;
-  gsize    data_len;
-  guint8   v0;      /* bitpack: useful bits */
-  guint8   v1;      /* bitpack: minimum */
-  guint16  v2;      /* unused in type 1, always 0 */
+  guint32 mask;
+  guint32 flags;
+  guint8 *data;
+  gsize   data_len;
+  guint8  v0;       /* bitpack: useful bits */
+  guint8  v1;       /* bitpack: minimum */
+  guint16 v2;       /* unused in type 1, always 0 */
 } LineEntry;
 
 /*
@@ -654,22 +658,22 @@ typedef struct
  * n_chunks is updated with the new count.
  */
 static ValidityCaptureChunk *
-build_line_update_type1 (const ValidityCaptureState    *capture,
-                         const ValiditySensorTypeInfo  *type_info,
-                         ValidityCaptureMode            mode,
-                         ValidityCaptureChunk          *in_chunks,
-                         gsize                          in_n_chunks,
-                         gsize                         *out_n_chunks)
+build_line_update_type1 (const ValidityCaptureState   *capture,
+                         const ValiditySensorTypeInfo *type_info,
+                         ValidityCaptureMode           mode,
+                         ValidityCaptureChunk         *in_chunks,
+                         gsize                         in_n_chunks,
+                         gsize                        *out_n_chunks)
 {
   GArray *chunks_arr;
   GArray *lines_arr;
-  gsize   cnt = 2;  /* line counter starts at 2 per python-validity */
+  gsize cnt = 2;    /* line counter starts at 2 per python-validity */
 
   /* Save the patched TST (before key_line replacement) for instruction
    * searches later.  PY searches the original patched tst variable, not
    * the chunk data that has the key_line prepended. */
   g_autofree guint8 *patched_tst = NULL;
-  gsize              patched_tst_len = 0;
+  gsize patched_tst_len = 0;
 
   /* Copy input chunks, patching timeslot table in-place */
   chunks_arr = g_array_new (FALSE, TRUE, sizeof (ValidityCaptureChunk));
@@ -685,12 +689,14 @@ build_line_update_type1 (const ValidityCaptureState    *capture,
       if (c.type == CAPT_CHUNK_TIMESLOT_2D && c.data && c.size > 0)
         {
           validity_capture_patch_timeslot_table (c.data, c.size, TRUE,
-                                                  type_info->repeat_multiplier);
+                                                 type_info->repeat_multiplier);
           if (mode != VALIDITY_CAPTURE_CALIBRATE)
-            validity_capture_patch_timeslot_again (c.data, c.size,
-                                                    capture->factory_calibration_values,
-                                                    capture->factory_calibration_values_len,
-                                                    capture->key_calibration_line);
+            {
+              validity_capture_patch_timeslot_again (c.data, c.size,
+                                                     capture->factory_calibration_values,
+                                                     capture->factory_calibration_values_len,
+                                                     capture->key_calibration_line);
+            }
 
           /* Save the patched TST before key_line replacement.
            * Instruction searches must use this, not the key_line-modified data. */
@@ -846,88 +852,90 @@ build_line_update_type1 (const ValidityCaptureState    *capture,
   lines_arr = g_array_new (FALSE, TRUE, sizeof (LineEntry));
 
   /* We need the patched timeslot table (before key_line replacement)
-   * for instruction searches — see PY's line_update_type_1 which uses
-   * the 'tst' variable, not 'c[1]' (which has key_line prepended). */
+  * for instruction searches — see PY's line_update_type_1 which uses
+  * the 'tst' variable, not 'c[1]' (which has key_line prepended). */
   if (patched_tst && patched_tst_len > 0)
     {
       const guint8 *tst_data = patched_tst;
-      gsize         tst_len = patched_tst_len;
-        /* Line 0: calibration blob at Enable Rx position */
-        {
-          gssize pc = validity_capture_find_nth_insn (tst_data, tst_len,
-                                                      TST_OP_ENABLE_RX, 2);
-          if (pc >= 0 && type_info->calibration_blob)
-            {
-              LineEntry le = { 0 };
-              le.mask = 0xff;
-              le.flags = ((guint32)(pc + 1)) | ((guint32) cnt << 0x14) | 0x7000000;
-              le.data = g_memdup2 (type_info->calibration_blob,
-                                   type_info->calibration_blob_len);
-              le.data_len = type_info->calibration_blob_len;
-              le.v0 = 0x0f;
-              g_array_append_val (lines_arr, le);
-              cnt++;
-            }
-        }
-
-        /* Line 1: factory calibration values at Register Write position */
-        {
-          gssize pc = validity_capture_find_nth_regwrite (tst_data, tst_len,
-                                                          0x8000203C, 1);
-          if (pc >= 0 && capture->factory_calibration_values)
-            {
-              LineEntry le = { 0 };
-              le.mask = 0xff;
-              le.flags = ((guint32)(pc + 1)) | ((guint32) cnt << 0x14) | 0x7000000;
-
-              /* Bitpack the factory calibration values */
-              le.data = validity_capture_bitpack (
-                capture->factory_calibration_values,
-                capture->factory_calibration_values_len,
-                &le.v0, &le.v1, &le.data_len);
-              le.v0 = (le.v0 - 1) | 8;
-              cnt++;
-
-              g_array_append_val (lines_arr, le);
-            }
-        }
-
-        /* Calibration data lines (if we have calib_data) */
-        if (capture->calib_data && capture->calib_data_len > 0)
+      gsize tst_len = patched_tst_len;
+      /* Line 0: calibration blob at Enable Rx position */
+      {
+        gssize pc = validity_capture_find_nth_insn (tst_data, tst_len,
+                                                    TST_OP_ENABLE_RX, 2);
+        if (pc >= 0 && type_info->calibration_blob)
           {
-            gsize bytes_per_cal_line = capture->calib_data_len /
-                                       type_info->lines_per_calibration_data;
-
-            for (guint i = 0; i < 112; i += 4)
-              {
-                LineEntry le = { 0 };
-                le.mask = 0xffffffff;
-                le.flags = i | (0x85u << 24);
-
-                /* Collect data from each calibration line at offset i */
-                gsize row_data_len = 0;
-                GByteArray *row = g_byte_array_new ();
-
-                for (guint j = 0; j < 112; j++)
-                  {
-                    gsize p = 8 + (gsize) j * bytes_per_cal_line + i;
-                    if (p + 4 <= capture->calib_data_len)
-                      g_byte_array_append (row, capture->calib_data + p, 4);
-                    else
-                      {
-                        guint8 zeros[4] = { 0 };
-                        g_byte_array_append (row, zeros, 4);
-                      }
-                  }
-
-                le.data_len = row->len;
-                le.data = g_byte_array_free (row, FALSE);
-                row_data_len = le.data_len;
-
-                (void) row_data_len;
-                g_array_append_val (lines_arr, le);
-              }
+            LineEntry le = { 0 };
+            le.mask = 0xff;
+            le.flags = ((guint32) (pc + 1)) | ((guint32) cnt << 0x14) | 0x7000000;
+            le.data = g_memdup2 (type_info->calibration_blob,
+                                 type_info->calibration_blob_len);
+            le.data_len = type_info->calibration_blob_len;
+            le.v0 = 0x0f;
+            g_array_append_val (lines_arr, le);
+            cnt++;
           }
+      }
+
+      /* Line 1: factory calibration values at Register Write position */
+      {
+        gssize pc = validity_capture_find_nth_regwrite (tst_data, tst_len,
+                                                        0x8000203C, 1);
+        if (pc >= 0 && capture->factory_calibration_values)
+          {
+            LineEntry le = { 0 };
+            le.mask = 0xff;
+            le.flags = ((guint32) (pc + 1)) | ((guint32) cnt << 0x14) | 0x7000000;
+
+            /* Bitpack the factory calibration values */
+            le.data = validity_capture_bitpack (
+              capture->factory_calibration_values,
+              capture->factory_calibration_values_len,
+              &le.v0, &le.v1, &le.data_len);
+            le.v0 = (le.v0 - 1) | 8;
+            cnt++;
+
+            g_array_append_val (lines_arr, le);
+          }
+      }
+
+      /* Calibration data lines (if we have calib_data) */
+      if (capture->calib_data && capture->calib_data_len > 0)
+        {
+          gsize bytes_per_cal_line = capture->calib_data_len /
+                                     type_info->lines_per_calibration_data;
+
+          for (guint i = 0; i < 112; i += 4)
+            {
+              LineEntry le = { 0 };
+              le.mask = 0xffffffff;
+              le.flags = i | (0x85u << 24);
+
+              /* Collect data from each calibration line at offset i */
+              gsize row_data_len = 0;
+              GByteArray *row = g_byte_array_new ();
+
+              for (guint j = 0; j < 112; j++)
+                {
+                  gsize p = 8 + (gsize) j * bytes_per_cal_line + i;
+                  if (p + 4 <= capture->calib_data_len)
+                    {
+                      g_byte_array_append (row, capture->calib_data + p, 4);
+                    }
+                  else
+                    {
+                      guint8 zeros[4] = { 0 };
+                      g_byte_array_append (row, zeros, 4);
+                    }
+                }
+
+              le.data_len = row->len;
+              le.data = g_byte_array_free (row, FALSE);
+              row_data_len = le.data_len;
+
+              (void) row_data_len;
+              g_array_append_val (lines_arr, le);
+            }
+        }
     }
 
   /* Align all line data to 4-byte boundary */
@@ -1028,19 +1036,19 @@ build_line_update_type1 (const ValidityCaptureState    *capture,
  * ================================================================ */
 
 guint8 *
-validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
+validity_capture_build_cmd_02 (const ValidityCaptureState   *capture,
                                const ValiditySensorTypeInfo *type_info,
                                ValidityCaptureMode           mode,
                                gsize                        *out_len)
 {
   ValidityCaptureChunk *chunks = NULL;
   ValidityCaptureChunk *patched = NULL;
-  gsize                 n_chunks = 0;
-  gsize                 n_patched = 0;
-  guint8               *merged = NULL;
-  gsize                 merged_len = 0;
-  guint8               *cmd = NULL;
-  guint16               req_lines;
+  gsize n_chunks = 0;
+  gsize n_patched = 0;
+  guint8 *merged = NULL;
+  gsize merged_len = 0;
+  guint8 *cmd = NULL;
+  guint16 req_lines;
 
   g_return_val_if_fail (capture != NULL, NULL);
   g_return_val_if_fail (type_info != NULL, NULL);
@@ -1060,7 +1068,7 @@ validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
   if (capture->is_type1_device)
     {
       patched = build_line_update_type1 (capture, type_info, mode,
-                                          chunks, n_chunks, &n_patched);
+                                         chunks, n_chunks, &n_patched);
     }
   else
     {
@@ -1089,7 +1097,7 @@ validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
 
   /* Calculate requested lines */
   if (mode == VALIDITY_CAPTURE_CALIBRATE)
-    req_lines = (guint16)(capture->calibration_frames * capture->lines_per_frame + 1);
+    req_lines = (guint16) (capture->calibration_frames * capture->lines_per_frame + 1);
   else
     req_lines = 0;
 
@@ -1123,15 +1131,15 @@ validity_capture_build_cmd_02 (const ValidityCaptureState  *capture,
  * ================================================================ */
 
 gboolean
-validity_capture_parse_factory_bits (const guint8  *data,
-                                     gsize          data_len,
-                                     guint8       **cal_values,
-                                     gsize         *cal_values_len,
-                                     guint8       **cal_data,
-                                     gsize         *cal_data_len)
+validity_capture_parse_factory_bits (const guint8 *data,
+                                     gsize         data_len,
+                                     guint8      **cal_values,
+                                     gsize        *cal_values_len,
+                                     guint8      **cal_data,
+                                     gsize        *cal_data_len)
 {
   guint32 wtf, entries;
-  gsize   offset;
+  gsize offset;
   gboolean found_subtag3 = FALSE;
 
   g_return_val_if_fail (data != NULL, FALSE);
@@ -1214,12 +1222,12 @@ validity_capture_average_frames (const guint8 *raw_data,
                                  guint8        calibration_frames,
                                  gsize        *out_len)
 {
-  gsize   frame_size;
+  gsize frame_size;
   guint16 interleave_lines;
-  guint8  input_frames;
-  gsize   base_address = 0;
+  guint8 input_frames;
+  gsize base_address = 0;
   guint8 *result;
-  gsize   result_len;
+  gsize result_len;
 
   g_return_val_if_fail (raw_data != NULL, NULL);
   g_return_val_if_fail (out_len != NULL, NULL);
@@ -1272,7 +1280,7 @@ validity_capture_average_frames (const guint8 *raw_data,
                     sum += frame[idx];
                 }
               result[(gsize) line * bytes_per_line + col] =
-                (guint8)(sum / interleave_lines);
+                (guint8) (sum / interleave_lines);
             }
         }
 
@@ -1297,7 +1305,7 @@ validity_capture_average_frames (const guint8 *raw_data,
                   if (idx < raw_len)
                     sum += raw_data[idx];
                 }
-              result[i] = (guint8)(sum / input_frames);
+              result[i] = (guint8) (sum / input_frames);
             }
 
           *out_len = result_len;
@@ -1325,11 +1333,11 @@ validity_capture_average_frames (const guint8 *raw_data,
  * ================================================================ */
 
 void
-validity_capture_process_calibration (guint8       **calib_data,
-                                      gsize         *calib_data_len,
-                                      const guint8  *averaged_frame,
-                                      gsize          frame_len,
-                                      guint16        bytes_per_line)
+validity_capture_process_calibration (guint8      **calib_data,
+                                      gsize        *calib_data_len,
+                                      const guint8 *averaged_frame,
+                                      gsize         frame_len,
+                                      guint16       bytes_per_line)
 {
   guint8 *frame_scaled;
 
@@ -1363,7 +1371,7 @@ validity_capture_process_calibration (guint8       **calib_data,
           /* First 8 bytes: keep as-is from previous */
           for (gsize col = 8; col < bytes_per_line && off + col < len; col++)
             (*calib_data)[off + col] = add_signed_bytes ((*calib_data)[off + col],
-                                                          frame_scaled[off + col]);
+                                                         frame_scaled[off + col]);
         }
     }
   else
@@ -1469,10 +1477,8 @@ validity_capture_verify_clean_slate (const guint8 *data,
 
   /* Check zeroes block */
   for (int i = 0; i < 32; i++)
-    {
-      if (zeroes[i] != 0)
-        return FALSE;
-    }
+    if (zeroes[i] != 0)
+      return FALSE;
 
   /* Verify hash */
   if (68 + inner_len > data_len)
@@ -1728,10 +1734,10 @@ static const guint16 line_update_type1_devices[] = {
 };
 
 const guint8 *
-validity_capture_prog_lookup (guint8   rom_major,
-                              guint8   rom_minor,
-                              guint16  dev_type,
-                              gsize   *out_len)
+validity_capture_prog_lookup (guint8  rom_major,
+                              guint8  rom_minor,
+                              guint16 dev_type,
+                              gsize  *out_len)
 {
   g_return_val_if_fail (out_len != NULL, NULL);
 
@@ -1791,7 +1797,7 @@ validity_capture_state_setup (ValidityCaptureState         *state,
                               gsize                         factory_bits_len)
 {
   const guint8 *prog;
-  gsize         prog_len;
+  gsize prog_len;
 
   g_return_val_if_fail (state != NULL, FALSE);
   g_return_val_if_fail (type_info != NULL, FALSE);
@@ -1830,7 +1836,7 @@ validity_capture_state_setup (ValidityCaptureState         *state,
             if (chunks[i].type == CAPT_CHUNK_2D_PARAMS && chunks[i].size >= 4)
               {
                 guint32 lines_2d = FP_READ_UINT32_LE (chunks[i].data);
-                state->lines_per_frame = (guint16)(lines_2d * type_info->repeat_multiplier);
+                state->lines_per_frame = (guint16) (lines_2d * type_info->repeat_multiplier);
                 break;
               }
           }

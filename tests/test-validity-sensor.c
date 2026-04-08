@@ -32,6 +32,7 @@ test_identify_sensor_parse (void)
 
   /* Build synthetic response: zeroes=0, version=0x13, major=0x004a */
   guint8 data[8];
+
   FP_WRITE_UINT32_LE (&data[0], 0);        /* zeroes */
   FP_WRITE_UINT16_LE (&data[4], 0x0013);   /* version */
   FP_WRITE_UINT16_LE (&data[6], 0x004a);   /* major */
@@ -245,6 +246,7 @@ test_identify_then_lookup (void)
 
   /* Simulate cmd 0x75 response for T480s: major=0x004a, version=0x13 */
   guint8 data[8];
+
   FP_WRITE_UINT32_LE (&data[0], 0);
   FP_WRITE_UINT16_LE (&data[4], 0x0013);
   FP_WRITE_UINT16_LE (&data[6], 0x004a);
@@ -315,33 +317,33 @@ main (int argc, char *argv[])
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/validity/sensor/identify/parse",
-                    test_identify_sensor_parse);
+                   test_identify_sensor_parse);
   g_test_add_func ("/validity/sensor/identify/truncated",
-                    test_identify_sensor_parse_truncated);
+                   test_identify_sensor_parse_truncated);
   g_test_add_func ("/validity/sensor/devinfo/lookup_exact",
-                    test_device_info_lookup_exact);
+                   test_device_info_lookup_exact);
   g_test_add_func ("/validity/sensor/devinfo/lookup_another",
-                    test_device_info_lookup_another);
+                   test_device_info_lookup_another);
   g_test_add_func ("/validity/sensor/devinfo/lookup_unknown",
-                    test_device_info_lookup_unknown);
+                   test_device_info_lookup_unknown);
   g_test_add_func ("/validity/sensor/devinfo/lookup_fuzzy",
-                    test_device_info_lookup_fuzzy);
+                   test_device_info_lookup_fuzzy);
   g_test_add_func ("/validity/sensor/typeinfo/lookup",
-                    test_sensor_type_info_lookup);
+                   test_sensor_type_info_lookup);
   g_test_add_func ("/validity/sensor/typeinfo/lookup_db",
-                    test_sensor_type_info_lookup_db);
+                   test_sensor_type_info_lookup_db);
   g_test_add_func ("/validity/sensor/typeinfo/lookup_unknown",
-                    test_sensor_type_info_lookup_unknown);
+                   test_sensor_type_info_lookup_unknown);
   g_test_add_func ("/validity/sensor/factory_bits/cmd_format",
-                    test_factory_bits_cmd_format);
+                   test_factory_bits_cmd_format);
   g_test_add_func ("/validity/sensor/factory_bits/buffer_too_small",
-                    test_factory_bits_cmd_buffer_too_small);
+                   test_factory_bits_cmd_buffer_too_small);
   g_test_add_func ("/validity/sensor/identify_then_lookup",
-                    test_identify_then_lookup);
+                   test_identify_then_lookup);
   g_test_add_func ("/validity/sensor/state_lifecycle",
-                    test_sensor_state_lifecycle);
+                   test_sensor_state_lifecycle);
   g_test_add_func ("/validity/sensor/calibration_blob_present",
-                    test_calibration_blob_present);
+                   test_calibration_blob_present);
 
   return g_test_run ();
 }

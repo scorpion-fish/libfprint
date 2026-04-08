@@ -137,7 +137,7 @@ test_decode_insn_noop (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 1, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_NOOP);
   g_assert_cmpuint (len, ==, 1);
   g_assert_cmpuint (n_ops, ==, 0);
@@ -158,7 +158,7 @@ test_decode_insn_call (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 3, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_CALL);
   g_assert_cmpuint (len, ==, 3);
   g_assert_cmpuint (n_ops, ==, 3);
@@ -180,7 +180,7 @@ test_decode_insn_call_repeat_zero (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 3, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_CALL);
   g_assert_cmpuint (operands[2], ==, 0x100);
 }
@@ -201,7 +201,7 @@ test_decode_insn_regwrite (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 3, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_REG_WRITE);
   g_assert_cmpuint (len, ==, 3);
   g_assert_cmpuint (n_ops, ==, 2);
@@ -222,7 +222,7 @@ test_decode_insn_enable_rx (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 2, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_ENABLE_RX);
   g_assert_cmpuint (len, ==, 2);
   g_assert_cmpuint (n_ops, ==, 1);
@@ -243,7 +243,7 @@ test_decode_insn_sample (void)
   guint32 operands[3];
 
   g_assert_true (validity_capture_decode_insn (data, 1, &opcode, &len,
-                                                operands, &n_ops));
+                                               operands, &n_ops));
   g_assert_cmpuint (opcode, ==, TST_OP_SAMPLE);
   g_assert_cmpuint (len, ==, 1);
   g_assert_cmpuint (n_ops, ==, 2);
@@ -269,19 +269,19 @@ test_find_nth_insn (void)
 
   /* 1st NOOP is at offset 0 */
   g_assert_cmpint (validity_capture_find_nth_insn (data, sizeof (data),
-                                                    TST_OP_NOOP, 1), ==, 0);
+                                                   TST_OP_NOOP, 1), ==, 0);
   /* 2nd NOOP is at offset 1 */
   g_assert_cmpint (validity_capture_find_nth_insn (data, sizeof (data),
-                                                    TST_OP_NOOP, 2), ==, 1);
+                                                   TST_OP_NOOP, 2), ==, 1);
   /* 3rd NOOP is at offset 5 */
   g_assert_cmpint (validity_capture_find_nth_insn (data, sizeof (data),
-                                                    TST_OP_NOOP, 3), ==, 5);
+                                                   TST_OP_NOOP, 3), ==, 5);
   /* 1st Call is at offset 2 */
   g_assert_cmpint (validity_capture_find_nth_insn (data, sizeof (data),
-                                                    TST_OP_CALL, 1), ==, 2);
+                                                   TST_OP_CALL, 1), ==, 2);
   /* No 2nd Call */
   g_assert_cmpint (validity_capture_find_nth_insn (data, sizeof (data),
-                                                    TST_OP_CALL, 2), ==, -1);
+                                                   TST_OP_CALL, 2), ==, -1);
 }
 
 /* ================================================================
@@ -300,13 +300,13 @@ test_find_nth_regwrite (void)
 
   /* Find 1st write to 0x8000203C → offset 3 */
   g_assert_cmpint (validity_capture_find_nth_regwrite (data, sizeof (data),
-                                                        0x8000203c, 1), ==, 3);
+                                                       0x8000203c, 1), ==, 3);
   /* No 2nd write to 0x8000203C */
   g_assert_cmpint (validity_capture_find_nth_regwrite (data, sizeof (data),
-                                                        0x8000203c, 2), ==, -1);
+                                                       0x8000203c, 2), ==, -1);
   /* Find 1st write to 0x80002000 → offset 0 */
   g_assert_cmpint (validity_capture_find_nth_regwrite (data, sizeof (data),
-                                                        0x80002000, 1), ==, 0);
+                                                       0x80002000, 1), ==, 0);
 }
 
 /* ================================================================
@@ -326,7 +326,7 @@ test_patch_timeslot_table (void)
 
   /* Multiply by 2, with inc_address=TRUE */
   g_assert_true (validity_capture_patch_timeslot_table (data, sizeof (data),
-                                                         TRUE, 2));
+                                                        TRUE, 2));
 
   /* repeat becomes 3*2=6 */
   g_assert_cmpuint (data[2], ==, 6);
@@ -348,7 +348,7 @@ test_patch_timeslot_table_no_mult_for_repeat1 (void)
   };
 
   g_assert_true (validity_capture_patch_timeslot_table (data, sizeof (data),
-                                                         TRUE, 4));
+                                                        TRUE, 4));
   /* repeat stays 1 (not multiplied because <= 1) */
   g_assert_cmpuint (data[2], ==, 1);
   /* address NOT incremented */
@@ -366,7 +366,7 @@ test_bitpack_uniform (void)
 {
   guint8 values[] = { 0x42, 0x42, 0x42, 0x42 };
   guint8 v0, v1;
-  gsize  out_len;
+  gsize out_len;
 
   guint8 *packed = validity_capture_bitpack (values, 4, &v0, &v1, &out_len);
 
@@ -389,7 +389,7 @@ test_bitpack_range (void)
 {
   guint8 values[] = { 10, 11, 12, 13 };
   guint8 v0, v1;
-  gsize  out_len;
+  gsize out_len;
 
   guint8 *packed = validity_capture_bitpack (values, 4, &v0, &v1, &out_len);
 
@@ -500,6 +500,7 @@ test_factory_bits_no_subtag3 (void)
 {
   /* Build response with only subtag=7 (no subtag=3) */
   guint8 buf[32];
+
   FP_WRITE_UINT32_LE (buf, 0);      /* wtf */
   FP_WRITE_UINT32_LE (buf + 4, 1);  /* entries=1 */
 
@@ -515,8 +516,8 @@ test_factory_bits_no_subtag3 (void)
   gsize cv_len = 0;
 
   gboolean ok = validity_capture_parse_factory_bits (buf, 25,
-                                                      &cv, &cv_len,
-                                                      NULL, NULL);
+                                                     &cv, &cv_len,
+                                                     NULL, NULL);
   g_assert_false (ok);
   g_assert_null (cv);
 }
@@ -534,7 +535,7 @@ test_average_frames_interleave2 (void)
   guint16 bytes_per_line = 4;
   guint16 lines_per_calibration_data = 2;
   guint16 lines_per_frame = 4;   /* 2 cal lines * 2 interleave */
-  guint8  calibration_frames = 1;
+  guint8 calibration_frames = 1;
 
   /* Single frame: 4 lines * 4 bytes = 16 bytes */
   guint8 raw[] = {
@@ -582,8 +583,8 @@ test_clean_slate_roundtrip (void)
   gsize slate_len = 0;
 
   guint8 *slate = validity_capture_build_clean_slate (test_data,
-                                                       sizeof (test_data),
-                                                       &slate_len);
+                                                      sizeof (test_data),
+                                                      &slate_len);
 
   g_assert_nonnull (slate);
   g_assert_cmpuint (slate_len, >, 68);
@@ -641,9 +642,9 @@ test_led_commands (void)
   g_assert_nonnull (start_cmd);
   g_assert_nonnull (end_cmd);
 
-  /* Both should be 128 bytes (LED control payload) */
-  g_assert_cmpuint (start_len, ==, 128);
-  g_assert_cmpuint (end_len, ==, 128);
+  /* Both should be 125 bytes (LED control payload) */
+  g_assert_cmpuint (start_len, ==, 125);
+  g_assert_cmpuint (end_len, ==, 125);
 
   /* Both should start with cmd byte 0x39 */
   g_assert_cmpuint (start_cmd[0], ==, 0x39);
@@ -663,6 +664,7 @@ test_capture_prog_lookup (void)
 
   /* Known: firmware 6.x, dev_type 0xb5 */
   const guint8 *prog = validity_capture_prog_lookup (6, 7, 0x00b5, &len);
+
   g_assert_nonnull (prog);
   g_assert_cmpuint (len, >, 0);
 
@@ -676,9 +678,12 @@ test_capture_prog_lookup (void)
   gboolean has_acm = FALSE, has_tst = FALSE, has_2d = FALSE;
   for (gsize i = 0; i < n_chunks; i++)
     {
-      if (chunks[i].type == 0x002a) has_acm = TRUE;
-      if (chunks[i].type == CAPT_CHUNK_TIMESLOT_2D) has_tst = TRUE;
-      if (chunks[i].type == CAPT_CHUNK_2D_PARAMS) has_2d = TRUE;
+      if (chunks[i].type == 0x002a)
+        has_acm = TRUE;
+      if (chunks[i].type == CAPT_CHUNK_TIMESLOT_2D)
+        has_tst = TRUE;
+      if (chunks[i].type == CAPT_CHUNK_2D_PARAMS)
+        has_2d = TRUE;
     }
   g_assert_true (has_acm);
   g_assert_true (has_tst);
@@ -737,8 +742,8 @@ test_capture_state_setup (void)
 
   validity_capture_state_init (&state);
   gboolean ok = validity_capture_state_setup (&state, type_info,
-                                               0x00b5, 6, 7,
-                                               fb->data, fb->len);
+                                              0x00b5, 6, 7,
+                                              fb->data, fb->len);
 
   g_assert_true (ok);
   g_assert_true (state.is_type1_device);
@@ -795,8 +800,8 @@ test_build_cmd_02_header (void)
 
   gsize cmd_len = 0;
   guint8 *cmd = validity_capture_build_cmd_02 (&state, type_info,
-                                                VALIDITY_CAPTURE_CALIBRATE,
-                                                &cmd_len);
+                                               VALIDITY_CAPTURE_CALIBRATE,
+                                               &cmd_len);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (cmd_len, >=, 5);
@@ -823,8 +828,8 @@ test_build_cmd_02_header (void)
 
   /* Test IDENTIFY mode: req_lines should be 0 */
   cmd = validity_capture_build_cmd_02 (&state, type_info,
-                                        VALIDITY_CAPTURE_IDENTIFY,
-                                        &cmd_len);
+                                       VALIDITY_CAPTURE_IDENTIFY,
+                                       &cmd_len);
   g_assert_nonnull (cmd);
   g_assert_cmpuint (FP_READ_UINT16_LE (cmd + 3), ==, 0);
   g_free (cmd);
@@ -848,12 +853,12 @@ test_calibration_processing (void)
   };
 
   guint8 *calib = NULL;
-  gsize   calib_len = 0;
+  gsize calib_len = 0;
 
   /* First call: initializes calib_data */
   validity_capture_process_calibration (&calib, &calib_len,
-                                         frame, sizeof (frame),
-                                         bytes_per_line);
+                                        frame, sizeof (frame),
+                                        bytes_per_line);
 
   g_assert_nonnull (calib);
   g_assert_cmpuint (calib_len, ==, 16);
@@ -869,8 +874,8 @@ test_calibration_processing (void)
 
   /* Second call with same frame: accumulate */
   validity_capture_process_calibration (&calib, &calib_len,
-                                         frame, sizeof (frame),
-                                         bytes_per_line);
+                                        frame, sizeof (frame),
+                                        bytes_per_line);
 
   /* add(0, 0) = 0, so data bytes still 0 */
   for (int i = 8; i < 16; i++)

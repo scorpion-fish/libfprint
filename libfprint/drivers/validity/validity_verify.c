@@ -86,13 +86,17 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
   int_type = transfer->buffer[0];
 
   if (transfer->actual_length >= 5)
-    fp_dbg ("Verify interrupt: type=0x%02x bytes=[%02x %02x %02x %02x %02x] (len=%" G_GSSIZE_FORMAT ")",
-            int_type, transfer->buffer[0], transfer->buffer[1],
-            transfer->buffer[2], transfer->buffer[3], transfer->buffer[4],
-            transfer->actual_length);
+    {
+      fp_dbg ("Verify interrupt: type=0x%02x bytes=[%02x %02x %02x %02x %02x] (len=%" G_GSSIZE_FORMAT ")",
+              int_type, transfer->buffer[0], transfer->buffer[1],
+              transfer->buffer[2], transfer->buffer[3], transfer->buffer[4],
+              transfer->actual_length);
+    }
   else
-    fp_dbg ("Verify interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
-            int_type, transfer->actual_length);
+    {
+      fp_dbg ("Verify interrupt: type=0x%02x (len=%" G_GSSIZE_FORMAT ")",
+              int_type, transfer->actual_length);
+    }
 
   /* During match wait, type 3 = match found, type 5 = no match */
   if (fpi_ssm_get_cur_state (ssm) == VERIFY_WAIT_MATCH_INT)
@@ -524,10 +528,8 @@ verify_ssm_done (FpiSsm   *ssm,
   gboolean have_match = FALSE;
 
   if (self->bulk_data && self->bulk_data_len > 0)
-    {
-      if (validity_parse_match_result (self->bulk_data, self->bulk_data_len, &match))
-        have_match = match.matched;
-    }
+    if (validity_parse_match_result (self->bulk_data, self->bulk_data_len, &match))
+      have_match = match.matched;
 
   if (self->identify_mode)
     {
@@ -643,8 +645,8 @@ list_run_state (FpiSsm   *ssm,
 
         if (!self->cmd_response_data ||
             !validity_db_parse_user_storage (self->cmd_response_data,
-                                            self->cmd_response_len,
-                                            &self->list_storage))
+                                             self->cmd_response_len,
+                                             &self->list_storage))
           {
             fp_info ("Failed to parse user storage — no enrolled prints");
             fpi_ssm_jump_to_state (ssm, LIST_DONE);
@@ -796,8 +798,8 @@ delete_run_state (FpiSsm   *ssm,
         validity_user_storage_clear (&self->list_storage);
         if (!self->cmd_response_data ||
             !validity_db_parse_user_storage (self->cmd_response_data,
-                                            self->cmd_response_len,
-                                            &self->list_storage))
+                                             self->cmd_response_len,
+                                             &self->list_storage))
           {
             fpi_ssm_mark_failed (ssm,
                                  fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
@@ -963,8 +965,8 @@ clear_run_state (FpiSsm   *ssm,
         if (self->cmd_response_status != VCSFW_STATUS_OK ||
             !self->cmd_response_data ||
             !validity_db_parse_user_storage (self->cmd_response_data,
-                                            self->cmd_response_len,
-                                            &self->list_storage))
+                                             self->cmd_response_len,
+                                             &self->list_storage))
           {
             /* No storage or parse error — nothing to clear */
             fpi_ssm_jump_to_state (ssm, CLEAR_DONE);

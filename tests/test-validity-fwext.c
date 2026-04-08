@@ -152,7 +152,7 @@ test_fw_info_parse_truncated (void)
 static void
 test_xpfwext_file_parse (void)
 {
-  g_autoptr (GError) error = NULL;
+  g_autoptr(GError) error = NULL;
   ValidityFwextFile fwext;
   gchar *tmpdir;
   g_autofree gchar *path = NULL;
@@ -218,7 +218,7 @@ test_xpfwext_file_parse (void)
 static void
 test_xpfwext_file_no_delimiter (void)
 {
-  g_autoptr (GError) error = NULL;
+  g_autoptr(GError) error = NULL;
   ValidityFwextFile fwext;
   gchar *tmpdir;
   g_autofree gchar *path = NULL;
@@ -254,7 +254,7 @@ test_xpfwext_file_no_delimiter (void)
 static void
 test_xpfwext_file_too_short (void)
 {
-  g_autoptr (GError) error = NULL;
+  g_autoptr(GError) error = NULL;
   ValidityFwextFile fwext;
   gchar *tmpdir;
   g_autofree gchar *path = NULL;
@@ -441,7 +441,8 @@ test_hw_reg_read_parse (void)
   guint8 data[] = { 0x02, 0x00, 0x00, 0x00 };
 
   gboolean ok = validity_fwext_parse_read_hw_reg32 (data, sizeof (data),
-                                                     &value);
+                                                    &value);
+
   g_assert_true (ok);
   g_assert_cmpuint (value, ==, 2);
 
@@ -486,7 +487,7 @@ test_firmware_filename (void)
 static void
 test_missing_firmware_file (void)
 {
-  g_autoptr (GError) error = NULL;
+  g_autoptr(GError) error = NULL;
 
   /* This should fail since firmware files aren't installed in CI */
   g_autofree gchar *path = validity_fwext_find_firmware (0x06cb, 0x009a,
@@ -515,7 +516,7 @@ test_missing_firmware_file (void)
 static void
 test_unsupported_pid_firmware (void)
 {
-  g_autoptr (GError) error = NULL;
+  g_autoptr(GError) error = NULL;
   g_autofree gchar *path = validity_fwext_find_firmware (0x1234, 0x5678,
                                                          &error);
 
@@ -591,53 +592,53 @@ main (int   argc,
 
   /* Firmware info parsing */
   g_test_add_func ("/validity/fwext/fw-info/parse-present",
-                    test_fw_info_parse_present);
+                   test_fw_info_parse_present);
   g_test_add_func ("/validity/fwext/fw-info/parse-absent",
-                    test_fw_info_parse_absent);
+                   test_fw_info_parse_absent);
   g_test_add_func ("/validity/fwext/fw-info/parse-unknown-status",
-                    test_fw_info_parse_unknown_status);
+                   test_fw_info_parse_unknown_status);
   g_test_add_func ("/validity/fwext/fw-info/parse-truncated",
-                    test_fw_info_parse_truncated);
+                   test_fw_info_parse_truncated);
 
   /* File parsing */
   g_test_add_func ("/validity/fwext/file/parse",
-                    test_xpfwext_file_parse);
+                   test_xpfwext_file_parse);
   g_test_add_func ("/validity/fwext/file/no-delimiter",
-                    test_xpfwext_file_no_delimiter);
+                   test_xpfwext_file_no_delimiter);
   g_test_add_func ("/validity/fwext/file/too-short",
-                    test_xpfwext_file_too_short);
+                   test_xpfwext_file_too_short);
   g_test_add_func ("/validity/fwext/file/clear-idempotent",
-                    test_file_clear_idempotent);
+                   test_file_clear_idempotent);
 
   /* Command format */
   g_test_add_func ("/validity/fwext/cmd/write-flash",
-                    test_flash_write_cmd_format);
+                   test_flash_write_cmd_format);
   g_test_add_func ("/validity/fwext/cmd/write-fw-sig",
-                    test_fw_sig_cmd_format);
+                   test_fw_sig_cmd_format);
   g_test_add_func ("/validity/fwext/cmd/write-hw-reg",
-                    test_hw_reg_write_cmd_format);
+                   test_hw_reg_write_cmd_format);
   g_test_add_func ("/validity/fwext/cmd/read-hw-reg",
-                    test_hw_reg_read_cmd_format);
+                   test_hw_reg_read_cmd_format);
   g_test_add_func ("/validity/fwext/cmd/read-hw-reg-parse",
-                    test_hw_reg_read_parse);
+                   test_hw_reg_read_parse);
   g_test_add_func ("/validity/fwext/cmd/reboot",
-                    test_reboot_cmd_format);
+                   test_reboot_cmd_format);
 
   /* Chunk iteration */
   g_test_add_func ("/validity/fwext/chunk-iteration",
-                    test_chunk_iteration);
+                   test_chunk_iteration);
 
   /* Firmware filename mapping */
   g_test_add_func ("/validity/fwext/firmware-name",
-                    test_firmware_filename);
+                   test_firmware_filename);
   g_test_add_func ("/validity/fwext/find-firmware/missing",
-                    test_missing_firmware_file);
+                   test_missing_firmware_file);
   g_test_add_func ("/validity/fwext/find-firmware/unsupported-pid",
-                    test_unsupported_pid_firmware);
+                   test_unsupported_pid_firmware);
 
   /* Blob lookup */
   g_test_add_func ("/validity/fwext/db-write-enable",
-                    test_db_write_enable_blob);
+                   test_db_write_enable_blob);
 
   return g_test_run ();
 }

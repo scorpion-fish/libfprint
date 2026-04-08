@@ -101,6 +101,7 @@ static void
 test_encrypt_decrypt_roundtrip (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   /* Set up encryption/decryption keys (same for roundtrip test) */
@@ -135,6 +136,7 @@ static void
 test_encrypt_block_aligned (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   memset (tls.encryption_key, 0x55, TLS_AES_KEY_SIZE);
@@ -171,6 +173,7 @@ static void
 test_decrypt_invalid (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   memset (tls.decryption_key, 0x55, TLS_AES_KEY_SIZE);
@@ -198,6 +201,7 @@ static void
 test_psk_derivation (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   validity_tls_derive_psk (&tls);
@@ -235,6 +239,7 @@ static void
 test_psk_deterministic (void)
 {
   ValidityTlsState tls1, tls2;
+
   validity_tls_init (&tls1);
   validity_tls_init (&tls2);
 
@@ -257,6 +262,7 @@ static void
 test_flash_parse_empty (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   GError *error = NULL;
@@ -281,6 +287,7 @@ static void
 test_flash_parse_truncated (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   GError *error = NULL;
@@ -319,6 +326,7 @@ static void
 test_build_client_hello (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   gsize out_len;
@@ -361,6 +369,7 @@ static void
 test_unwrap_invalid (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   GError *error = NULL;
@@ -369,8 +378,8 @@ test_unwrap_invalid (void)
   /* Short data → truncated record header */
   guint8 short_data[] = { 0x17, 0x03 };
   guint8 *result = validity_tls_unwrap_response (&tls, short_data,
-                                                  sizeof (short_data),
-                                                  &out_len, &error);
+                                                 sizeof (short_data),
+                                                 &out_len, &error);
   g_assert_null (result);
   g_assert_nonnull (error);
   g_clear_error (&error);
@@ -380,8 +389,8 @@ test_unwrap_invalid (void)
                          0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
                          0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
   result = validity_tls_unwrap_response (&tls, app_early,
-                                          sizeof (app_early),
-                                          &out_len, &error);
+                                         sizeof (app_early),
+                                         &out_len, &error);
   g_assert_null (result);
   g_assert_nonnull (error);
   g_clear_error (&error);
@@ -401,6 +410,7 @@ static void
 test_flash_parse_needs_psk (void)
 {
   ValidityTlsState tls_with_psk, tls_no_psk;
+
   validity_tls_init (&tls_with_psk);
   validity_tls_init (&tls_no_psk);
 
@@ -565,6 +575,7 @@ test_flash_response_header (void)
   /* Wrap it in the response header format: [size:4 LE][unk:2][data] */
   guint32 data_size = sizeof (flash_data);
   guint8 response[6 + sizeof (flash_data)];
+
   FP_WRITE_UINT32_LE (response, data_size);
   response[4] = 0x00;   /* unknown byte 1 */
   response[5] = 0x00;   /* unknown byte 2 */
@@ -635,6 +646,7 @@ test_server_hello_rejects_vcsfw_prefix (void)
   /* Wrap in TLS record: content_type(1) + version(2) + length(2) + body */
   gsize raw_tls_len = 5 + hs_len;
   guint8 *raw_tls = g_malloc (raw_tls_len);
+
   raw_tls[0] = TLS_CONTENT_HANDSHAKE;   /* 0x16 */
   raw_tls[1] = TLS_VERSION_MAJOR;
   raw_tls[2] = TLS_VERSION_MINOR;
@@ -649,7 +661,7 @@ test_server_hello_rejects_vcsfw_prefix (void)
   GError *error = NULL;
 
   gboolean result = validity_tls_parse_server_hello (&tls, raw_tls,
-                                                      raw_tls_len, &error);
+                                                     raw_tls_len, &error);
   g_assert_no_error (error);
   g_assert_true (result);
   /* Verify server_random was properly extracted */
@@ -703,6 +715,7 @@ static void
 test_client_hello_tls_prefix (void)
 {
   ValidityTlsState tls;
+
   validity_tls_init (&tls);
 
   gsize out_len;
