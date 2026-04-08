@@ -765,7 +765,6 @@ validity_db_build_finger_data (guint16       subtype,
   pos += 2;
   if (tid_len > 0)
     memcpy (&buf[pos], tid, tid_len);
-  pos += tid_len;
 
   /* Remaining 0x20 bytes are zero-filled from g_new0 */
 

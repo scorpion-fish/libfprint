@@ -509,7 +509,6 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   memcpy (cmd + offset, hdr5, hdr5_len);
   offset += hdr5_len;
   memcpy (cmd + offset, hdr3, hdr3_len);
-  offset += hdr3_len;
 
   *out_len = total;
   return cmd;
