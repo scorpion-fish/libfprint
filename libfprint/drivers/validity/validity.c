@@ -384,650 +384,796 @@ calib_bulk_read_cb (FpiUsbTransfer *transfer,
 }
 
 static void
+open_get_version (FpiSsm            *ssm,
+                  FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                              VALIDITY_USB_SEND_HEADER_LEN);
+  transfer->buffer[0] = VCSFW_CMD_GET_VERSION;
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_recv_version (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_send_cmd19 (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                              VALIDITY_USB_SEND_HEADER_LEN);
+  transfer->buffer[0] = VCSFW_CMD_UNKNOWN_INIT;
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_recv_cmd19 (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_send_get_fw_info (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  guint8 cmd[] = { VCSFW_CMD_GET_FW_INFO, 0x02 };
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                              sizeof (cmd));
+  memcpy (transfer->buffer, cmd, sizeof (cmd));
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_recv_get_fw_info (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fw_info_recv_cb, NULL);
+}
+
+static void
+open_send_init_hardcoded (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+  const ValidityDeviceDesc *desc =
+    validity_hal_device_lookup (self->dev_type);
+
+  if (!desc || !desc->init_hardcoded)
+    {
+      fp_warn ("No init_hardcoded blob for dev_type %u — skipping",
+               self->dev_type);
+      fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
+      return;
+    }
+
+  /* In emulation mode, skip raw USB blobs */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    {
+      fp_dbg ("Emulation mode — skipping init_hardcoded");
+      fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
+      return;
+    }
+
+  fp_dbg ("Sending init_hardcoded (%zu bytes)", desc->init_hardcoded_len);
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                              desc->init_hardcoded_len);
+  memcpy (transfer->buffer, desc->init_hardcoded,
+          desc->init_hardcoded_len);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_recv_init_hardcoded (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_send_init_clean_slate (FpiSsm            *ssm,
+                            FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  /* clean_slate is only sent when fwext is NOT loaded */
+  if (self->fwext_loaded)
+    {
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  const ValidityDeviceDesc *desc =
+    validity_hal_device_lookup (self->dev_type);
+
+  if (!desc || !desc->init_clean_slate)
+    {
+      fp_dbg ("No init_clean_slate blob — skipping");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  fp_info ("Fwext not loaded — sending init_clean_slate (%zu bytes)",
+           desc->init_clean_slate_len);
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
+                              desc->init_clean_slate_len);
+  memcpy (transfer->buffer, desc->init_clean_slate,
+          desc->init_clean_slate_len);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_recv_init_clean_slate (FpiSsm            *ssm,
+                            FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  /* If fwext loaded, we skipped the send — just advance */
+  if (self->fwext_loaded)
+    {
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+open_upload_fwext (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+
+  /* If fwext is already loaded, skip upload */
+  if (self->fwext_loaded)
+    {
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  /* In emulation mode, skip upload — no real device */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    {
+      fp_dbg ("Emulation mode — skipping fwext upload");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  /* Fwext upload requires a TLS session (flash writes need TLS).
+   * If TLS handshake failed/skipped, we can't upload. */
+  if (!self->tls.secure_rx)
+    {
+      fp_warn ("No TLS session — cannot upload firmware extension "
+               "(device may need pairing first)");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  fp_info ("Firmware extension not loaded — starting upload via TLS");
+
+  self->open_ssm = ssm;
+  FpiSsm *fwext_ssm = validity_fwext_upload_ssm_new (dev);
+  fpi_ssm_start (fwext_ssm, fwext_upload_ssm_done);
+}
+
+static void
+open_pair (FpiSsm            *ssm,
+           FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+
+  /* In emulation mode, skip pairing */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    {
+      fp_dbg ("Emulation mode — skipping pairing check");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  fp_info ("Starting pairing check…");
+  validity_pair_state_init (&self->pair_state);
+  self->open_ssm = ssm;
+  FpiSsm *pair_ssm = validity_pair_ssm_new (dev);
+  fpi_ssm_start (pair_ssm, pair_ssm_done);
+}
+
+static void
+open_tls_read_flash (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* In emulation mode (tests), skip TLS — no real device to talk to */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    {
+      fp_dbg ("Emulation mode — skipping TLS flash read");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  /* Read flash partition 1 to get TLS keys.
+   * TLS works independently of fwext (partition 2). */
+  self->open_ssm = ssm;
+  FpiSsm *flash_ssm = fpi_ssm_new (dev,
+                                   validity_tls_flash_read_run_state,
+                                   TLS_FLASH_READ_NUM_STATES);
+  fpi_ssm_start (flash_ssm, flash_read_ssm_done);
+}
+
+static void
+open_tls_derive_psk (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* Derive PSK from hardware identity (DMI) */
+  validity_tls_derive_psk (&self->tls);
+
+  /* Flash response format (after 2-byte status already stripped):
+   *   [size:4 LE][unknown:2][flash_data:size]
+   * See python-validity: sz, = unpack('<xxLxx', rsp[:8]) */
+  GError *error = NULL;
+  if (self->cmd_response_data && self->cmd_response_len > 6)
+    {
+      guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+      const guint8 *flash_data = self->cmd_response_data + 6;
+      gsize flash_avail = self->cmd_response_len - 6;
+
+      if (flash_sz > flash_avail)
+        flash_sz = flash_avail;
+
+      fp_dbg ("TLS flash: %u bytes of data (response had %zu)",
+              flash_sz, self->cmd_response_len);
+
+      if (!validity_tls_parse_flash (&self->tls,
+                                     flash_data,
+                                     flash_sz,
+                                     &error))
+        {
+          fp_warn ("TLS flash parse failed: %s — "
+                   "device may need pairing", error->message);
+          /* Non-fatal for now: skip TLS handshake */
+          g_clear_error (&error);
+          fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+          return;
+        }
+    }
+  else
+    {
+      fp_warn ("No flash data available — skipping TLS");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_tls_handshake (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  if (!self->tls.keys_loaded)
+    {
+      fp_info ("TLS keys not loaded — skipping handshake");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  self->open_ssm = ssm;
+  FpiSsm *tls_ssm = fpi_ssm_new (dev,
+                                 validity_tls_handshake_run_state,
+                                 TLS_HS_NUM_STATES);
+  fpi_ssm_start (tls_ssm, tls_handshake_ssm_done);
+}
+
+static void
+open_sensor_identify (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* Without TLS, sensor identification is not possible */
+  if (!self->tls.secure_rx)
+    {
+      fp_info ("No TLS session — skipping sensor identification");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  /* Send cmd 0x75 (identify_sensor) via TLS.
+   * NULL callback: subsm auto-advances, response stashed in
+   * self->cmd_response_data for the RECV state. */
+  guint8 cmd[] = { VCSFW_CMD_IDENTIFY_SENSOR };
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+open_sensor_identify_recv (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("identify_sensor failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  {
+    GString *hex = g_string_new ("identify_sensor raw: ");
+    for (gsize i = 0; i < self->cmd_response_len; i++)
+      g_string_append_printf (hex, "%02x ", self->cmd_response_data[i]);
+    fp_dbg ("%s", hex->str);
+    g_string_free (hex, TRUE);
+  }
+
+  if (!validity_sensor_parse_identify (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &self->sensor.ident))
+    {
+      fp_warn ("identify_sensor: response too short");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  fp_info ("Sensor hardware: major=0x%04x version=0x%04x",
+           self->sensor.ident.hw_major,
+           self->sensor.ident.hw_version);
+
+  /* Look up device info and sensor type */
+  self->sensor.device_info = validity_device_info_lookup (
+    self->sensor.ident.hw_major,
+    self->sensor.ident.hw_version);
+
+  if (self->sensor.device_info)
+    {
+      fp_info ("Device: %s (type=0x%04x)",
+               self->sensor.device_info->name,
+               self->sensor.device_info->type);
+
+      self->sensor.type_info = validity_sensor_type_info_lookup (
+        self->sensor.device_info->type);
+
+      if (self->sensor.type_info)
+        {
+          fp_info ("Sensor type: 0x%04x, %u bytes/line, %ux repeat",
+                   self->sensor.type_info->sensor_type,
+                   self->sensor.type_info->bytes_per_line,
+                   self->sensor.type_info->repeat_multiplier);
+        }
+      else
+        {
+          fp_warn ("Unknown sensor type 0x%04x",
+                   self->sensor.device_info->type);
+        }
+    }
+  else
+    {
+      fp_warn ("Unknown hardware major=0x%04x version=0x%04x",
+               self->sensor.ident.hw_major,
+               self->sensor.ident.hw_version);
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_sensor_factory_bits (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  /* Factory bits are needed for calibration. If sensor wasn't
+   * identified, skip this step. */
+  if (!self->sensor.device_info)
+    {
+      fp_info ("No sensor info — skipping factory bits");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  /* Build and send cmd 0x6f (GET_FACTORY_BITS) with tag 0x0e00 */
+  guint8 cmd[9];
+  validity_sensor_build_factory_bits_cmd (0x0e00, cmd, sizeof (cmd));
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+open_sensor_factory_bits_recv (FpiSsm            *ssm,
+                               FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("get_factory_bits failed: status=0x%04x",
+               self->cmd_response_status);
+      /* Non-fatal: calibration will have to work without factory data */
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  /* Store raw factory bits for calibration (iter 5) */
+  g_clear_pointer (&self->sensor.factory_bits, g_free);
+  if (self->cmd_response_data && self->cmd_response_len > 0)
+    {
+      self->sensor.factory_bits = g_memdup2 (self->cmd_response_data,
+                                             self->cmd_response_len);
+      self->sensor.factory_bits_len = self->cmd_response_len;
+      fp_info ("Factory bits: %zu bytes", self->sensor.factory_bits_len);
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_capture_setup (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* Initialize capture state from sensor identification and factory bits.
+   * Requires: sensor.type_info and sensor.device_info from IDENTIFY,
+   * sensor.factory_bits from FACTORY_BITS. */
+  if (!self->sensor.type_info || !self->sensor.device_info)
+    {
+      fp_info ("No sensor type info — skipping capture setup");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  validity_capture_state_init (&self->capture);
+
+  if (!validity_capture_state_setup (&self->capture,
+                                     self->sensor.type_info,
+                                     self->sensor.device_info->type,
+                                     self->version_info.version_major,
+                                     self->version_info.version_minor,
+                                     self->sensor.factory_bits,
+                                     self->sensor.factory_bits_len))
+    {
+      fp_warn ("Capture state setup failed — "
+               "enrollment/verification will not be available");
+      /* Non-fatal: device can still be used for identification
+       * if calibration data exists on flash */
+    }
+  else
+    {
+      fp_info ("Capture state: %u bytes/line, %u lines/frame, "
+               "type1=%d",
+               self->capture.bytes_per_line,
+               self->capture.lines_per_frame,
+               self->capture.is_type1_device);
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_calibrate_build (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* Run calibration captures to establish sensor finger-detect baseline.
+   * PY: sensor.calibrate() — 3 iterations of CALIBRATE capture.
+   * Without this, chunk 0x26 (Finger Detect) always triggers. */
+  if (!self->sensor.type_info ||
+      self->capture.bytes_per_line == 0)
+    {
+      fp_info ("No capture state — skipping calibration");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  self->calib_iteration = 0;
+  g_clear_pointer (&self->capture.calib_data, g_free);
+  self->capture.calib_data_len = 0;
+
+  fp_info ("Starting sensor calibration (%u iterations)",
+           self->capture.calibration_iterations);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_calibrate_send (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd;
+
+  cmd = validity_capture_build_cmd_02 (&self->capture,
+                                       self->sensor.type_info,
+                                       VALIDITY_CAPTURE_CALIBRATE,
+                                       &cmd_len);
+  if (!cmd)
+    {
+      fp_warn ("Failed to build calibration capture command");
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  fp_dbg ("Calibration iteration %u/%u",
+          self->calib_iteration + 1,
+          self->capture.calibration_iterations);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+open_calibrate_send_recv (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("Calibration capture failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_jump_to_state (ssm, OPEN_DONE);
+      return;
+    }
+
+  /* Read calibration data from EP 0x82.
+   * PY: usb.read_82() — reads all bulk data from the sensor. */
+  {
+    gsize expected_size = (gsize) (self->capture.calibration_frames *
+                                   self->capture.lines_per_frame + 1) *
+                          self->capture.bytes_per_line;
+    FpiUsbTransfer *xfer = fpi_usb_transfer_new (dev);
+
+    fp_dbg ("Reading calibration data: %zu bytes from EP 0x82",
+            expected_size);
+    xfer->ssm = ssm;
+    fpi_usb_transfer_fill_bulk (xfer, VALIDITY_EP_DATA_IN,
+                                expected_size);
+    fpi_usb_transfer_submit (xfer, 5000, NULL,
+                             calib_bulk_read_cb, NULL);
+  }
+}
+
+static void
+open_calibrate_read_data (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  if (self->bulk_data && self->bulk_data_len > 0)
+    {
+      /* Average the raw calibration frames */
+      gsize averaged_len = 0;
+      guint8 *averaged = validity_capture_average_frames (
+        self->bulk_data,
+        self->bulk_data_len,
+        self->capture.lines_per_frame,
+        self->capture.bytes_per_line,
+        self->sensor.type_info->lines_per_calibration_data,
+        self->capture.calibration_frames,
+        &averaged_len);
+
+      if (averaged && averaged_len > 0)
+        {
+          /* Process calibration: scale and accumulate into calib_data */
+          validity_capture_process_calibration (
+            &self->capture.calib_data,
+            &self->capture.calib_data_len,
+            averaged,
+            averaged_len,
+            self->capture.bytes_per_line);
+
+          fp_dbg ("Calibration iteration %u complete: "
+                  "averaged %zu bytes, calib_data %zu bytes",
+                  self->calib_iteration + 1,
+                  averaged_len,
+                  self->capture.calib_data_len);
+          g_free (averaged);
+        }
+      else
+        {
+          fp_dbg ("Calibration iteration %u: averaging failed",
+                  self->calib_iteration + 1);
+          g_free (averaged);
+        }
+
+      g_clear_pointer (&self->bulk_data, g_free);
+      self->bulk_data_len = 0;
+    }
+  else
+    {
+      fp_dbg ("Calibration iteration %u: no bulk data",
+              self->calib_iteration + 1);
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+open_calibrate_loop (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  self->calib_iteration++;
+  if (self->calib_iteration < self->capture.calibration_iterations)
+    {
+      fpi_ssm_jump_to_state (ssm, OPEN_CALIBRATE_SEND);
+    }
+  else
+    {
+      fp_info ("Sensor calibration complete");
+      fpi_ssm_next_state (ssm);
+    }
+}
+
+static void
 open_run_state (FpiSsm   *ssm,
                 FpDevice *dev)
 {
-  FpiUsbTransfer *transfer;
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
 
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case OPEN_GET_VERSION:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->short_is_error = TRUE;
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                                  VALIDITY_USB_SEND_HEADER_LEN);
-      transfer->buffer[0] = VCSFW_CMD_GET_VERSION;
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+      open_get_version (ssm, self);
       break;
 
     case OPEN_RECV_VERSION:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+      open_recv_version (ssm, self);
       break;
 
     case OPEN_SEND_CMD19:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->short_is_error = TRUE;
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                                  VALIDITY_USB_SEND_HEADER_LEN);
-      transfer->buffer[0] = VCSFW_CMD_UNKNOWN_INIT;
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+      open_send_cmd19 (ssm, self);
       break;
 
     case OPEN_RECV_CMD19:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+      open_recv_cmd19 (ssm, self);
       break;
 
     case OPEN_SEND_GET_FW_INFO:
-      {
-        guint8 cmd[] = { VCSFW_CMD_GET_FW_INFO, 0x02 };
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->short_is_error = TRUE;
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                                    sizeof (cmd));
-        memcpy (transfer->buffer, cmd, sizeof (cmd));
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      open_send_get_fw_info (ssm, self);
       break;
 
     case OPEN_RECV_GET_FW_INFO:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fw_info_recv_cb, NULL);
+      open_recv_get_fw_info (ssm, self);
       break;
 
     case OPEN_SEND_INIT_HARDCODED:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-        const ValidityDeviceDesc *desc =
-          validity_hal_device_lookup (self->dev_type);
-
-        if (!desc || !desc->init_hardcoded)
-          {
-            fp_warn ("No init_hardcoded blob for dev_type %u — skipping",
-                     self->dev_type);
-            fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
-            return;
-          }
-
-        /* In emulation mode, skip raw USB blobs */
-        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
-          {
-            fp_dbg ("Emulation mode — skipping init_hardcoded");
-            fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
-            return;
-          }
-
-        fp_dbg ("Sending init_hardcoded (%zu bytes)", desc->init_hardcoded_len);
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->short_is_error = TRUE;
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                                    desc->init_hardcoded_len);
-        memcpy (transfer->buffer, desc->init_hardcoded,
-                desc->init_hardcoded_len);
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      open_send_init_hardcoded (ssm, self);
       break;
 
     case OPEN_RECV_INIT_HARDCODED:
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               fpi_ssm_usb_transfer_cb, NULL);
+      open_recv_init_hardcoded (ssm, self);
       break;
 
     case OPEN_SEND_INIT_CLEAN_SLATE:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* clean_slate is only sent when fwext is NOT loaded */
-        if (self->fwext_loaded)
-          {
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        const ValidityDeviceDesc *desc =
-          validity_hal_device_lookup (self->dev_type);
-
-        if (!desc || !desc->init_clean_slate)
-          {
-            fp_dbg ("No init_clean_slate blob — skipping");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        fp_info ("Fwext not loaded — sending init_clean_slate (%zu bytes)",
-                 desc->init_clean_slate_len);
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->short_is_error = TRUE;
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                                    desc->init_clean_slate_len);
-        memcpy (transfer->buffer, desc->init_clean_slate,
-                desc->init_clean_slate_len);
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      open_send_init_clean_slate (ssm, self);
       break;
 
     case OPEN_RECV_INIT_CLEAN_SLATE:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* If fwext loaded, we skipped the send — just advance */
-        if (self->fwext_loaded)
-          {
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                    VALIDITY_MAX_TRANSFER_LEN);
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      open_recv_init_clean_slate (ssm, self);
       break;
 
     case OPEN_UPLOAD_FWEXT:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* If fwext is already loaded, skip upload */
-        if (self->fwext_loaded)
-          {
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        /* In emulation mode, skip upload — no real device */
-        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
-          {
-            fp_dbg ("Emulation mode — skipping fwext upload");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        /* Fwext upload requires a TLS session (flash writes need TLS).
-         * If TLS handshake failed/skipped, we can't upload. */
-        if (!self->tls.secure_rx)
-          {
-            fp_warn ("No TLS session — cannot upload firmware extension "
-                     "(device may need pairing first)");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        fp_info ("Firmware extension not loaded — starting upload via TLS");
-
-        self->open_ssm = ssm;
-        FpiSsm *fwext_ssm = validity_fwext_upload_ssm_new (dev);
-        fpi_ssm_start (fwext_ssm, fwext_upload_ssm_done);
-      }
+      open_upload_fwext (ssm, self);
       break;
 
     case OPEN_PAIR:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* In emulation mode, skip pairing */
-        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
-          {
-            fp_dbg ("Emulation mode — skipping pairing check");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        fp_info ("Starting pairing check…");
-        validity_pair_state_init (&self->pair_state);
-        self->open_ssm = ssm;
-        FpiSsm *pair_ssm = validity_pair_ssm_new (dev);
-        fpi_ssm_start (pair_ssm, pair_ssm_done);
-      }
+      open_pair (ssm, self);
       break;
 
     case OPEN_TLS_READ_FLASH:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* In emulation mode (tests), skip TLS — no real device to talk to */
-        if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
-          {
-            fp_dbg ("Emulation mode — skipping TLS flash read");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        /* Read flash partition 1 to get TLS keys.
-         * TLS works independently of fwext (partition 2). */
-        self->open_ssm = ssm;
-        FpiSsm *flash_ssm = fpi_ssm_new (dev,
-                                         validity_tls_flash_read_run_state,
-                                         TLS_FLASH_READ_NUM_STATES);
-        fpi_ssm_start (flash_ssm, flash_read_ssm_done);
-      }
+      open_tls_read_flash (ssm, self);
       break;
 
     case OPEN_TLS_DERIVE_PSK:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* Derive PSK from hardware identity (DMI) */
-        validity_tls_derive_psk (&self->tls);
-
-        /* Flash response format (after 2-byte status already stripped):
-         *   [size:4 LE][unknown:2][flash_data:size]
-         * See python-validity: sz, = unpack('<xxLxx', rsp[:8]) */
-        GError *error = NULL;
-        if (self->cmd_response_data && self->cmd_response_len > 6)
-          {
-            guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
-            const guint8 *flash_data = self->cmd_response_data + 6;
-            gsize flash_avail = self->cmd_response_len - 6;
-
-            if (flash_sz > flash_avail)
-              flash_sz = flash_avail;
-
-            fp_dbg ("TLS flash: %u bytes of data (response had %zu)",
-                    flash_sz, self->cmd_response_len);
-
-            if (!validity_tls_parse_flash (&self->tls,
-                                           flash_data,
-                                           flash_sz,
-                                           &error))
-              {
-                fp_warn ("TLS flash parse failed: %s — "
-                         "device may need pairing", error->message);
-                /* Non-fatal for now: skip TLS handshake */
-                g_clear_error (&error);
-                fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-                return;
-              }
-          }
-        else
-          {
-            fp_warn ("No flash data available — skipping TLS");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      open_tls_derive_psk (ssm, self);
       break;
 
     case OPEN_TLS_HANDSHAKE:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        if (!self->tls.keys_loaded)
-          {
-            fp_info ("TLS keys not loaded — skipping handshake");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        self->open_ssm = ssm;
-        FpiSsm *tls_ssm = fpi_ssm_new (dev,
-                                       validity_tls_handshake_run_state,
-                                       TLS_HS_NUM_STATES);
-        fpi_ssm_start (tls_ssm, tls_handshake_ssm_done);
-      }
+      open_tls_handshake (ssm, self);
       break;
 
     case OPEN_SENSOR_IDENTIFY:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* Without TLS, sensor identification is not possible */
-        if (!self->tls.secure_rx)
-          {
-            fp_info ("No TLS session — skipping sensor identification");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        /* Send cmd 0x75 (identify_sensor) via TLS.
-         * NULL callback: subsm auto-advances, response stashed in
-         * self->cmd_response_data for the RECV state. */
-        guint8 cmd[] = { VCSFW_CMD_IDENTIFY_SENSOR };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      open_sensor_identify (ssm, self);
       break;
 
     case OPEN_SENSOR_IDENTIFY_RECV:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("identify_sensor failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        {
-          GString *hex = g_string_new ("identify_sensor raw: ");
-          for (gsize i = 0; i < self->cmd_response_len; i++)
-            g_string_append_printf (hex, "%02x ", self->cmd_response_data[i]);
-          fp_dbg ("%s", hex->str);
-          g_string_free (hex, TRUE);
-        }
-
-        if (!validity_sensor_parse_identify (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &self->sensor.ident))
-          {
-            fp_warn ("identify_sensor: response too short");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        fp_info ("Sensor hardware: major=0x%04x version=0x%04x",
-                 self->sensor.ident.hw_major,
-                 self->sensor.ident.hw_version);
-
-        /* Look up device info and sensor type */
-        self->sensor.device_info = validity_device_info_lookup (
-          self->sensor.ident.hw_major,
-          self->sensor.ident.hw_version);
-
-        if (self->sensor.device_info)
-          {
-            fp_info ("Device: %s (type=0x%04x)",
-                     self->sensor.device_info->name,
-                     self->sensor.device_info->type);
-
-            self->sensor.type_info = validity_sensor_type_info_lookup (
-              self->sensor.device_info->type);
-
-            if (self->sensor.type_info)
-              {
-                fp_info ("Sensor type: 0x%04x, %u bytes/line, %ux repeat",
-                         self->sensor.type_info->sensor_type,
-                         self->sensor.type_info->bytes_per_line,
-                         self->sensor.type_info->repeat_multiplier);
-              }
-            else
-              {
-                fp_warn ("Unknown sensor type 0x%04x",
-                         self->sensor.device_info->type);
-              }
-          }
-        else
-          {
-            fp_warn ("Unknown hardware major=0x%04x version=0x%04x",
-                     self->sensor.ident.hw_major,
-                     self->sensor.ident.hw_version);
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      open_sensor_identify_recv (ssm, self);
       break;
 
     case OPEN_SENSOR_FACTORY_BITS:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* Factory bits are needed for calibration. If sensor wasn't
-         * identified, skip this step. */
-        if (!self->sensor.device_info)
-          {
-            fp_info ("No sensor info — skipping factory bits");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        /* Build and send cmd 0x6f (GET_FACTORY_BITS) with tag 0x0e00 */
-        guint8 cmd[9];
-        validity_sensor_build_factory_bits_cmd (0x0e00, cmd, sizeof (cmd));
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      open_sensor_factory_bits (ssm, self);
       break;
 
     case OPEN_SENSOR_FACTORY_BITS_RECV:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("get_factory_bits failed: status=0x%04x",
-                     self->cmd_response_status);
-            /* Non-fatal: calibration will have to work without factory data */
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        /* Store raw factory bits for calibration (iter 5) */
-        g_clear_pointer (&self->sensor.factory_bits, g_free);
-        if (self->cmd_response_data && self->cmd_response_len > 0)
-          {
-            self->sensor.factory_bits = g_memdup2 (self->cmd_response_data,
-                                                   self->cmd_response_len);
-            self->sensor.factory_bits_len = self->cmd_response_len;
-            fp_info ("Factory bits: %zu bytes", self->sensor.factory_bits_len);
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      open_sensor_factory_bits_recv (ssm, self);
       break;
 
     case OPEN_CAPTURE_SETUP:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* Initialize capture state from sensor identification and factory bits.
-         * Requires: sensor.type_info and sensor.device_info from IDENTIFY,
-         * sensor.factory_bits from FACTORY_BITS. */
-        if (!self->sensor.type_info || !self->sensor.device_info)
-          {
-            fp_info ("No sensor type info — skipping capture setup");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        validity_capture_state_init (&self->capture);
-
-        if (!validity_capture_state_setup (&self->capture,
-                                           self->sensor.type_info,
-                                           self->sensor.device_info->type,
-                                           self->version_info.version_major,
-                                           self->version_info.version_minor,
-                                           self->sensor.factory_bits,
-                                           self->sensor.factory_bits_len))
-          {
-            fp_warn ("Capture state setup failed — "
-                     "enrollment/verification will not be available");
-            /* Non-fatal: device can still be used for identification
-             * if calibration data exists on flash */
-          }
-        else
-          {
-            fp_info ("Capture state: %u bytes/line, %u lines/frame, "
-                     "type1=%d",
-                     self->capture.bytes_per_line,
-                     self->capture.lines_per_frame,
-                     self->capture.is_type1_device);
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      open_capture_setup (ssm, self);
       break;
 
     case OPEN_CALIBRATE_BUILD:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        /* Run calibration captures to establish sensor finger-detect baseline.
-         * PY: sensor.calibrate() — 3 iterations of CALIBRATE capture.
-         * Without this, chunk 0x26 (Finger Detect) always triggers. */
-        if (!self->sensor.type_info ||
-            self->capture.bytes_per_line == 0)
-          {
-            fp_info ("No capture state — skipping calibration");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        self->calib_iteration = 0;
-        g_clear_pointer (&self->capture.calib_data, g_free);
-        self->capture.calib_data_len = 0;
-
-        fp_info ("Starting sensor calibration (%u iterations)",
-                 self->capture.calibration_iterations);
-        fpi_ssm_next_state (ssm);
-      }
+      open_calibrate_build (ssm, self);
       break;
 
     case OPEN_CALIBRATE_SEND:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-        gsize cmd_len;
-        guint8 *cmd;
-
-        cmd = validity_capture_build_cmd_02 (&self->capture,
-                                             self->sensor.type_info,
-                                             VALIDITY_CAPTURE_CALIBRATE,
-                                             &cmd_len);
-        if (!cmd)
-          {
-            fp_warn ("Failed to build calibration capture command");
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        fp_dbg ("Calibration iteration %u/%u",
-                self->calib_iteration + 1,
-                self->capture.calibration_iterations);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      open_calibrate_send (ssm, self);
       break;
 
     case OPEN_CALIBRATE_SEND_RECV:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("Calibration capture failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_jump_to_state (ssm, OPEN_DONE);
-            return;
-          }
-
-        /* Read calibration data from EP 0x82.
-         * PY: usb.read_82() — reads all bulk data from the sensor. */
-        {
-          gsize expected_size = (gsize) (self->capture.calibration_frames *
-                                         self->capture.lines_per_frame + 1) *
-                                self->capture.bytes_per_line;
-          FpiUsbTransfer *xfer = fpi_usb_transfer_new (dev);
-
-          fp_dbg ("Reading calibration data: %zu bytes from EP 0x82",
-                  expected_size);
-          xfer->ssm = ssm;
-          fpi_usb_transfer_fill_bulk (xfer, VALIDITY_EP_DATA_IN,
-                                      expected_size);
-          fpi_usb_transfer_submit (xfer, 5000, NULL,
-                                   calib_bulk_read_cb, NULL);
-        }
-      }
+      open_calibrate_send_recv (ssm, self);
       break;
 
     case OPEN_CALIBRATE_READ_DATA:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        if (self->bulk_data && self->bulk_data_len > 0)
-          {
-            /* Average the raw calibration frames */
-            gsize averaged_len = 0;
-            guint8 *averaged = validity_capture_average_frames (
-              self->bulk_data,
-              self->bulk_data_len,
-              self->capture.lines_per_frame,
-              self->capture.bytes_per_line,
-              self->sensor.type_info->lines_per_calibration_data,
-              self->capture.calibration_frames,
-              &averaged_len);
-
-            if (averaged && averaged_len > 0)
-              {
-                /* Process calibration: scale and accumulate into calib_data */
-                validity_capture_process_calibration (
-                  &self->capture.calib_data,
-                  &self->capture.calib_data_len,
-                  averaged,
-                  averaged_len,
-                  self->capture.bytes_per_line);
-
-                fp_dbg ("Calibration iteration %u complete: "
-                        "averaged %zu bytes, calib_data %zu bytes",
-                        self->calib_iteration + 1,
-                        averaged_len,
-                        self->capture.calib_data_len);
-                g_free (averaged);
-              }
-            else
-              {
-                fp_dbg ("Calibration iteration %u: averaging failed",
-                        self->calib_iteration + 1);
-                g_free (averaged);
-              }
-
-            g_clear_pointer (&self->bulk_data, g_free);
-            self->bulk_data_len = 0;
-          }
-        else
-          {
-            fp_dbg ("Calibration iteration %u: no bulk data",
-                    self->calib_iteration + 1);
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      open_calibrate_read_data (ssm, self);
       break;
 
     case OPEN_CALIBRATE_LOOP:
-      {
-        FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-
-        self->calib_iteration++;
-        if (self->calib_iteration < self->capture.calibration_iterations)
-          {
-            fpi_ssm_jump_to_state (ssm, OPEN_CALIBRATE_SEND);
-          }
-        else
-          {
-            fp_info ("Sensor calibration complete");
-            fpi_ssm_next_state (ssm);
-          }
-      }
+      open_calibrate_loop (ssm, self);
       break;
 
     case OPEN_DONE:

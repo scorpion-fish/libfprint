@@ -615,23 +615,752 @@ validity_pair_build_tls_flash (const ValidityPairState *state,
  * Uses raw USB for pre-TLS phase and TLS-wrapped for post-TLS.
  * ================================================================ */
 
+
+static void
+pair_check_needed (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Parse CMD 0x3e response: status(2) + data */
+  if (!self->cmd_response_data ||
+      self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("GET_FLASH_INFO failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  if (!validity_pair_parse_flash_info (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &ps->flash_ic,
+                                       &ps->num_partitions))
+    {
+      fp_warn ("Failed to parse flash info");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  if (ps->num_partitions > 0)
+    {
+      fp_info ("Flash has %u partitions — verifying TLS keys",
+               ps->num_partitions);
+      /* Read flash partition 1 to check if TLS keys exist.
+       * If they do, pairing is complete. If not, we re-pair. */
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  fp_info ("Flash has 0 partitions — device needs pairing");
+
+  /* Look up device descriptor */
+  ps->dev_desc = validity_hal_device_lookup (self->dev_type);
+  if (!ps->dev_desc)
+    {
+      fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+      return;
+    }
+
+  /* No partitions — skip TLS verify, go straight to pairing */
+  fpi_ssm_jump_to_state (ssm, PAIR_SEND_RESET_BLOB);
+}
+
+static void
+pair_verify_tls_send (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* Read flash partition 1 (TLS cert store) to verify keys exist */
+  guint8 cmd[13];
+
+  cmd[0] = VCSFW_CMD_READ_FLASH;
+  cmd[1] = 0x01;           /* partition */
+  cmd[2] = 0x01;           /* access flag */
+  FP_WRITE_UINT16_LE (&cmd[3], 0x0000);
+  FP_WRITE_UINT32_LE (&cmd[5], 0x0000);
+  FP_WRITE_UINT32_LE (&cmd[9], 0x1000);
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_verify_tls_recv (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Check if TLS flash has valid key data */
+  gboolean have_keys = FALSE;
+
+  if (self->cmd_response_status == VCSFW_STATUS_OK &&
+      self->cmd_response_data && self->cmd_response_len > 6)
+    {
+      guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+      const guint8 *flash_data = self->cmd_response_data + 6;
+      gsize flash_avail = self->cmd_response_len - 6;
+
+      if (flash_sz > flash_avail)
+        flash_sz = flash_avail;
+
+      /* Quick check: scan for block IDs 3 (cert), 4 (privkey), 6 (ecdh) */
+      const guint8 *pos = flash_data;
+      gsize remaining = flash_sz;
+      gboolean found_priv = FALSE, found_ecdh = FALSE, found_cert = FALSE;
+
+      while (remaining >= 36)  /* header(4) + hash(32) */
+        {
+          guint16 block_id = FP_READ_UINT16_LE (pos);
+          guint16 block_size = FP_READ_UINT16_LE (pos + 2);
+
+          if (block_id == 0xFFFF)
+            break;
+
+          pos += 36;   /* skip header + hash */
+          remaining -= 36;
+
+          if (block_size > remaining)
+            break;
+
+          if (block_id == 4)
+            found_priv = TRUE;
+          if (block_id == 6)
+            found_ecdh = TRUE;
+          if (block_id == 3)
+            found_cert = TRUE;
+
+          pos += block_size;
+          remaining -= block_size;
+        }
+
+      have_keys = found_priv && found_ecdh && found_cert;
+    }
+
+  if (have_keys)
+    {
+      fp_info ("TLS keys verified on flash — pairing not needed");
+      fpi_ssm_jump_to_state (ssm, PAIR_DONE);
+      return;
+    }
+
+  fp_info ("TLS keys missing from flash — starting pairing");
+
+  /* Look up device descriptor */
+  ps->dev_desc = validity_hal_device_lookup (self->dev_type);
+  if (!ps->dev_desc)
+    {
+      fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+      return;
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_send_reset_blob (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Send reset_blob via raw USB (python-validity: usb.cmd(reset_blob)) */
+  if (!ps->dev_desc->reset_blob || ps->dev_desc->reset_blob_len == 0)
+    {
+      fp_warn ("No reset_blob available for this device");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+      return;
+    }
+
+  vcsfw_cmd_send (self, ssm,
+                  ps->dev_desc->reset_blob,
+                  ps->dev_desc->reset_blob_len, NULL);
+}
+
+static void
+pair_send_reset_blob_recv (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("reset_blob failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_generate_keys (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Generate ECDH P-256 key pair */
+  EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id (EVP_PKEY_EC, NULL);
+
+  EVP_PKEY_keygen_init (pctx);
+  EVP_PKEY_CTX_set_ec_paramgen_curve_nid (pctx, NID_X9_62_prime256v1);
+  EVP_PKEY_keygen (pctx, &ps->client_key);
+  EVP_PKEY_CTX_free (pctx);
+
+  if (!ps->client_key)
+    {
+      fp_warn ("ECDH key generation failed");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  fp_info ("Generated ECDH client key pair");
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_partition_flash_send (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Extract public key coordinates (little-endian) */
+  BIGNUM *pub_x_bn = NULL, *pub_y_bn = NULL;
+
+  EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_X, &pub_x_bn);
+  EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_Y, &pub_y_bn);
+
+  guint8 pub_x_be[32], pub_y_be[32];
+  guint8 pub_x_le[32], pub_y_le[32];
+
+  BN_bn2binpad (pub_x_bn, pub_x_be, 32);
+  BN_bn2binpad (pub_y_bn, pub_y_be, 32);
+  BN_free (pub_x_bn);
+  BN_free (pub_y_bn);
+
+  /* Convert big-endian → little-endian (python-validity uses LE) */
+  for (int i = 0; i < 32; i++)
+    {
+      pub_x_le[i] = pub_x_be[31 - i];
+      pub_y_le[i] = pub_y_be[31 - i];
+    }
+
+  /* Build CMD 0x4f */
+  gsize cmd_len;
+  g_autofree guint8 *cmd = validity_pair_build_partition_flash_cmd (
+    &ps->flash_ic,
+    ps->dev_desc->flash_layout,
+    pub_x_le, pub_y_le,
+    &cmd_len);
+
+  if (!cmd)
+    {
+      fp_warn ("Failed to build partition_flash command");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  fp_info ("Sending partition_flash (CMD 0x4f): %" G_GSIZE_FORMAT " bytes",
+           cmd_len);
+
+  /* NOTE: partition_flash is sent via raw USB (TLS not yet active).
+   * python-validity sends it through tls.cmd() which falls back to
+   * raw USB when secure_rx/secure_tx are false. */
+  vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
+}
+
+static void
+pair_partition_flash_recv (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  if (self->cmd_response_status == 0x0404)
+    {
+      /* 0x0404 = partitions already exist (half-initialized device).
+       * Factory reset will wipe flash, then reboot. Next device open
+       * will start with a clean slate and full pairing will succeed. */
+      fp_info ("Flash already partitioned (0x0404) — factory reset needed");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("partition_flash failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Response: [cert_len:4LE][cert_data:cert_len][...] */
+  if (self->cmd_response_data && self->cmd_response_len >= 4)
+    {
+      guint32 cert_len = FP_READ_UINT32_LE (self->cmd_response_data);
+      if (cert_len <= self->cmd_response_len - 4)
+        {
+          ps->server_cert = g_memdup2 (self->cmd_response_data + 4,
+                                       cert_len);
+          ps->server_cert_len = cert_len;
+          fp_info ("Received server certificate: %u bytes", cert_len);
+        }
+    }
+
+  /* Skip factory reset states — go straight to CMD50 */
+  fpi_ssm_jump_to_state (ssm, PAIR_CMD50_SEND);
+}
+
+static void
+pair_factory_reset_send (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  /* CMD 0x10 + 0x61 zero bytes: wipes flash partition table.
+   * python-validity: usb.cmd(b'\x10' + b'\0' * 0x61) */
+  guint8 cmd[98];
+
+  memset (cmd, 0, sizeof (cmd));
+  cmd[0] = 0x10;
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_factory_reset_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("Factory reset cmd 0x10 status=0x%04x",
+             self->cmd_response_status);
+  else
+    fp_info ("Factory reset complete — rebooting sensor");
+
+  /* Reboot; next device open will pair from clean state */
+  fpi_ssm_jump_to_state (ssm, PAIR_REBOOT_SEND);
+}
+
+static void
+pair_cmd50_send (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  /* CMD 0x50: get ECDH server parameters
+   * python-validity: usb.cmd(unhex('50')) */
+  guint8 cmd[] = { VCSFW_CMD_GET_ECDH };
+
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_cmd50_recv (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("CMD 0x50 failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_cmd50_process (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Response: [length:4LE][zeros:...][ecdh_blob:400]
+   * python-validity:
+   *   l, = unpack('<L', rsp[:4])
+   *   zeroes, rsp = rsp[4:-400], rsp[-400:] */
+  if (!self->cmd_response_data || self->cmd_response_len < 404)
+    {
+      fp_warn ("CMD 0x50 response too short: %" G_GSIZE_FORMAT,
+               self->cmd_response_len);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  guint32 resp_len = FP_READ_UINT32_LE (self->cmd_response_data);
+  const guint8 *ecdh_data = self->cmd_response_data +
+                            self->cmd_response_len - 400;
+
+  fp_info ("CMD 0x50 response: declared_len=%u, actual=%" G_GSIZE_FORMAT,
+           resp_len, self->cmd_response_len);
+
+  /* Store ECDH blob: handle_ecdh stores raw blob, extracts pubkey.
+   * We store it for TLS flash persistence and set up tls.ecdh_q
+   * via the existing validity_tls code path. */
+  ps->ecdh_blob = g_memdup2 (ecdh_data, 400);
+  ps->ecdh_blob_len = 400;
+
+  /* Parse ECDH blob to extract server public key.
+   * This sets self->tls.ecdh_q and ecdh_blob. */
+  self->tls.ecdh_blob = g_memdup2 (ecdh_data, 400);
+  self->tls.ecdh_blob_len = 400;
+
+  /* Extract X,Y coordinates from ECDH blob for ecdh_q.
+   * Format: [header:8][x:32 LE][padding:36][y:32 LE][...] */
+  const guint8 *x_le = ecdh_data + TLS_ECDH_X_OFFSET;
+  const guint8 *y_le = ecdh_data + TLS_ECDH_Y_OFFSET;
+
+  guint8 x_be[32], y_be[32];
+  for (int i = 0; i < 32; i++)
+    {
+      x_be[i] = x_le[31 - i];
+      y_be[i] = y_le[31 - i];
+    }
+
+  /* Build ECDH server public key */
+  OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new ();
+  OSSL_PARAM_BLD_push_utf8_string (bld, OSSL_PKEY_PARAM_GROUP_NAME,
+                                   "prime256v1", 0);
+  guint8 pub_uncompressed[65];
+  pub_uncompressed[0] = 0x04;
+  memcpy (pub_uncompressed + 1, x_be, 32);
+  memcpy (pub_uncompressed + 33, y_be, 32);
+  OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
+                                    pub_uncompressed, 65);
+
+  OSSL_PARAM *params = OSSL_PARAM_BLD_to_param (bld);
+  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL);
+  EVP_PKEY_fromdata_init (ctx);
+  EVP_PKEY_fromdata (ctx, &self->tls.ecdh_q, EVP_PKEY_PUBLIC_KEY, params);
+  EVP_PKEY_CTX_free (ctx);
+  OSSL_PARAM_free (params);
+  OSSL_PARAM_BLD_free (bld);
+
+  if (!self->tls.ecdh_q)
+    {
+      fp_warn ("Failed to build ECDH server public key");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Encrypt client private key → priv_blob (handle_priv)
+   * python-validity: tls.handle_priv(encrypt_key(client_private, client_public)) */
+
+  /* First, derive PSK if not already done */
+  validity_tls_derive_psk (&self->tls);
+
+  /* Extract private key scalar (little-endian) */
+  BIGNUM *priv_bn = NULL;
+  EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_PRIV_KEY, &priv_bn);
+
+  guint8 priv_be[32], priv_le[32];
+  BN_bn2binpad (priv_bn, priv_be, 32);
+  BN_free (priv_bn);
+
+  for (int i = 0; i < 32; i++)
+    priv_le[i] = priv_be[31 - i];
+
+  /* Get public key LE coords */
+  BIGNUM *pub_x_bn = NULL, *pub_y_bn = NULL;
+  EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_X, &pub_x_bn);
+  EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_Y, &pub_y_bn);
+
+  guint8 pub_x_be2[32], pub_y_be2[32];
+  guint8 pub_x_le2[32], pub_y_le2[32];
+  BN_bn2binpad (pub_x_bn, pub_x_be2, 32);
+  BN_bn2binpad (pub_y_bn, pub_y_be2, 32);
+  BN_free (pub_x_bn);
+  BN_free (pub_y_bn);
+
+  for (int i = 0; i < 32; i++)
+    {
+      pub_x_le2[i] = pub_x_be2[31 - i];
+      pub_y_le2[i] = pub_y_be2[31 - i];
+    }
+
+  gsize priv_blob_len;
+  ps->priv_blob = validity_pair_encrypt_key (priv_le, pub_x_le2, pub_y_le2,
+                                             self->tls.psk_encryption_key,
+                                             self->tls.psk_validation_key,
+                                             &priv_blob_len);
+  ps->priv_blob_len = priv_blob_len;
+
+  /* Also store in TLS state for handle_priv path */
+  self->tls.priv_blob = g_memdup2 (ps->priv_blob, ps->priv_blob_len);
+  self->tls.priv_blob_len = ps->priv_blob_len;
+
+  /* Store server cert in TLS state too */
+  if (ps->server_cert)
+    {
+      self->tls.tls_cert = g_memdup2 (ps->server_cert, ps->server_cert_len);
+      self->tls.tls_cert_len = ps->server_cert_len;
+    }
+
+  /* Set priv_key — the TLS handshake needs the actual EC private key
+  * (EVP_PKEY*) to sign cert_verify. We have it as ps->client_key. */
+  if (self->tls.priv_key)
+    EVP_PKEY_free (self->tls.priv_key);
+  self->tls.priv_key = EVP_PKEY_dup (ps->client_key);
+
+  OPENSSL_cleanse (priv_le, sizeof (priv_le));
+  OPENSSL_cleanse (priv_be, sizeof (priv_be));
+
+  fp_info ("ECDH exchange complete, private key encrypted");
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_cleanups_send (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* CMD 0x1a: call_cleanups after CMD 0x50
+   * python-validity: call_cleanups() in finally block */
+  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_cleanups_recv (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* Ignore "nothing to commit" (0x0491) status */
+  if (self->cmd_response_status != VCSFW_STATUS_OK &&
+      self->cmd_response_status != 0x0491)
+    fp_warn ("cleanups failed: status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+
+  return;
+}
+
+/* ---- Phase 2: TLS handshake ---- */
+
+static void
+pair_tls_handshake (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* Establish TLS session — python-validity: tls.open()
+   * Uses subsm: tls_ssm completion/failure propagates to pair SSM.
+   * NOTE: do NOT overwrite self->open_ssm here — it must remain
+   * pointing to the open SSM for pair_ssm_done to work. */
+  FpiSsm *tls_ssm = fpi_ssm_new (dev,
+                                 validity_tls_handshake_run_state,
+                                 TLS_HS_NUM_STATES);
+
+  fpi_ssm_start_subsm (ssm, tls_ssm);
+
+  return;
+}
+
+/* ---- Phase 3: Flash erase (TLS-wrapped) ---- */
+
+static void
+pair_erase_dbe_send (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Send db_write_enable before each erase
+   * python-validity: erase_flash() → tls.cmd(db_write_enable) */
+  fp_info ("Erasing partition %u (step %u/%u)",
+           pair_erase_partition_ids[ps->erase_step],
+           ps->erase_step + 1,
+           (guint) VALIDITY_PAIR_NUM_ERASE_STEPS);
+
+  vcsfw_tls_cmd_send (self, ssm,
+                      ps->dev_desc->db_write_enable,
+                      ps->dev_desc->db_write_enable_len, NULL);
+}
+
+static void
+pair_erase_send (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* CMD 0x3f: erase partition */
+  guint8 cmd[2];
+
+  cmd[0] = VCSFW_CMD_ERASE_FLASH;
+  cmd[1] = pair_erase_partition_ids[ps->erase_step];
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_erase_recv (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("erase partition %u failed: status=0x%04x",
+             pair_erase_partition_ids[ps->erase_step],
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_erase_clean_recv (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+
+  /* Ignore "nothing to commit" */
+  if (self->cmd_response_status != VCSFW_STATUS_OK &&
+      self->cmd_response_status != 0x0491)
+    fp_warn ("post-erase cleanups status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_erase_loop (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  ps->erase_step++;
+  if (ps->erase_step < VALIDITY_PAIR_NUM_ERASE_STEPS)
+    {
+      fpi_ssm_jump_to_state (ssm, PAIR_ERASE_DBE_SEND);
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+
+  return;
+}
+
+/* ---- Phase 4: Write TLS flash (TLS-wrapped) ---- */
+
+static void
+pair_write_dbe_send (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* db_write_enable before write_flash */
+  vcsfw_tls_cmd_send (self, ssm,
+                      ps->dev_desc->db_write_enable,
+                      ps->dev_desc->db_write_enable_len, NULL);
+}
+
+static void
+pair_write_flash_send (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Build TLS flash image */
+  gsize flash_len;
+  g_autofree guint8 *flash_data =
+    validity_pair_build_tls_flash (ps, &flash_len);
+
+  /* CMD 0x41: WRITE_FLASH
+   * Format: [0x41][partition:1][flag:1][reserved:2][offset:4LE][size:4LE][data]
+   * python-validity: pack('<BBBHLL', 0x41, partition, 1, 0, addr, len(buf)) + buf */
+  gsize cmd_len = 1 + 1 + 1 + 2 + 4 + 4 + flash_len;
+  guint8 *cmd = g_malloc0 (cmd_len);
+
+  cmd[0] = VCSFW_CMD_WRITE_FLASH;
+  cmd[1] = 1;  /* partition 1 (cert store) */
+  cmd[2] = 1;  /* flag */
+  /* cmd[3..4] = 0 (reserved, from g_malloc0) */
+  FP_WRITE_UINT32_LE (cmd + 5, 0);  /* offset = 0 */
+  FP_WRITE_UINT32_LE (cmd + 9, (guint32) flash_len);
+  memcpy (cmd + 13, flash_data, flash_len);
+
+  fp_info ("Writing TLS flash: %" G_GSIZE_FORMAT " bytes to partition 1",
+           flash_len);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+pair_write_flash_recv (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("write_flash failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+pair_write_clean_recv (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK &&
+      self->cmd_response_status != 0x0491)
+    fp_warn ("post-write cleanups status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+
+  return;
+}
+
+/* ---- Phase 5: Reboot ---- */
+static void
+pair_reboot_send (FpiSsm            *ssm,
+                  FpiDeviceValidity *self)
+{
+  ValidityPairState *ps = &self->pair_state;
+
+  /* Reboot: 0x05 0x02 0x00 (python-validity: tls.cmd(unhex('050200')))
+   * Use raw USB — TLS may not be established (factory reset path). */
+  guint8 cmd[] = { VCSFW_CMD_REBOOT, 0x02, 0x00 };
+
+  ps->reboot_pending = TRUE;
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_get_flash_info (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* CMD 0x3e: GET_FLASH_INFO — ask how many partitions exist */
+  guint8 cmd[] = { VCSFW_CMD_GET_FLASH_INFO };
+
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_erase_clean_send (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  /* CMD 0x1a: call_cleanups after erase */
+  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+pair_write_clean_send (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
 void
 validity_pair_run_state (FpiSsm   *ssm,
                          FpDevice *dev)
 {
   FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-  ValidityPairState *ps = &self->pair_state;
 
   switch (fpi_ssm_get_cur_state (ssm))
     {
-    /* ---- Phase 1: Pre-TLS (raw USB) ---- */
-
     case PAIR_GET_FLASH_INFO:
-      {
-        /* CMD 0x3e: GET_FLASH_INFO — ask how many partitions exist */
-        guint8 cmd[] = { VCSFW_CMD_GET_FLASH_INFO };
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_get_flash_info (ssm, self);
       break;
 
     case PAIR_GET_FLASH_INFO_RECV:
@@ -641,518 +1370,69 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_CHECK_NEEDED:
-      {
-        /* Parse CMD 0x3e response: status(2) + data */
-        if (!self->cmd_response_data ||
-            self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("GET_FLASH_INFO failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        if (!validity_pair_parse_flash_info (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &ps->flash_ic,
-                                             &ps->num_partitions))
-          {
-            fp_warn ("Failed to parse flash info");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        if (ps->num_partitions > 0)
-          {
-            fp_info ("Flash has %u partitions — verifying TLS keys",
-                     ps->num_partitions);
-            /* Read flash partition 1 to check if TLS keys exist.
-             * If they do, pairing is complete. If not, we re-pair. */
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        fp_info ("Flash has 0 partitions — device needs pairing");
-
-        /* Look up device descriptor */
-        ps->dev_desc = validity_hal_device_lookup (self->dev_type);
-        if (!ps->dev_desc)
-          {
-            fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-            return;
-          }
-
-        /* No partitions — skip TLS verify, go straight to pairing */
-        fpi_ssm_jump_to_state (ssm, PAIR_SEND_RESET_BLOB);
-      }
+      pair_check_needed (ssm, self);
       break;
 
     case PAIR_VERIFY_TLS_SEND:
-      {
-        /* Read flash partition 1 (TLS cert store) to verify keys exist */
-        guint8 cmd[13];
-        cmd[0] = VCSFW_CMD_READ_FLASH;
-        cmd[1] = 0x01;           /* partition */
-        cmd[2] = 0x01;           /* access flag */
-        FP_WRITE_UINT16_LE (&cmd[3], 0x0000);
-        FP_WRITE_UINT32_LE (&cmd[5], 0x0000);
-        FP_WRITE_UINT32_LE (&cmd[9], 0x1000);
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_verify_tls_send (ssm, self);
       break;
 
     case PAIR_VERIFY_TLS_RECV:
-      {
-        /* Check if TLS flash has valid key data */
-        gboolean have_keys = FALSE;
-
-        if (self->cmd_response_status == VCSFW_STATUS_OK &&
-            self->cmd_response_data && self->cmd_response_len > 6)
-          {
-            guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
-            const guint8 *flash_data = self->cmd_response_data + 6;
-            gsize flash_avail = self->cmd_response_len - 6;
-
-            if (flash_sz > flash_avail)
-              flash_sz = flash_avail;
-
-            /* Quick check: scan for block IDs 3 (cert), 4 (privkey), 6 (ecdh) */
-            const guint8 *pos = flash_data;
-            gsize remaining = flash_sz;
-            gboolean found_priv = FALSE, found_ecdh = FALSE, found_cert = FALSE;
-
-            while (remaining >= 36)  /* header(4) + hash(32) */
-              {
-                guint16 block_id = FP_READ_UINT16_LE (pos);
-                guint16 block_size = FP_READ_UINT16_LE (pos + 2);
-
-                if (block_id == 0xFFFF)
-                  break;
-
-                pos += 36;   /* skip header + hash */
-                remaining -= 36;
-
-                if (block_size > remaining)
-                  break;
-
-                if (block_id == 4)
-                  found_priv = TRUE;
-                if (block_id == 6)
-                  found_ecdh = TRUE;
-                if (block_id == 3)
-                  found_cert = TRUE;
-
-                pos += block_size;
-                remaining -= block_size;
-              }
-
-            have_keys = found_priv && found_ecdh && found_cert;
-          }
-
-        if (have_keys)
-          {
-            fp_info ("TLS keys verified on flash — pairing not needed");
-            fpi_ssm_jump_to_state (ssm, PAIR_DONE);
-            return;
-          }
-
-        fp_info ("TLS keys missing from flash — starting pairing");
-
-        /* Look up device descriptor */
-        ps->dev_desc = validity_hal_device_lookup (self->dev_type);
-        if (!ps->dev_desc)
-          {
-            fp_warn ("No HAL descriptor for dev_type=%u", self->dev_type);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-            return;
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      pair_verify_tls_recv (ssm, self);
       break;
 
     case PAIR_SEND_RESET_BLOB:
-      {
-        /* Send reset_blob via raw USB (python-validity: usb.cmd(reset_blob)) */
-        if (!ps->dev_desc->reset_blob || ps->dev_desc->reset_blob_len == 0)
-          {
-            fp_warn ("No reset_blob available for this device");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
-            return;
-          }
-
-        vcsfw_cmd_send (self, ssm,
-                        ps->dev_desc->reset_blob,
-                        ps->dev_desc->reset_blob_len, NULL);
-      }
+      pair_send_reset_blob (ssm, self);
       break;
 
     case PAIR_SEND_RESET_BLOB_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("reset_blob failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      pair_send_reset_blob_recv (ssm, self);
       break;
 
     case PAIR_GENERATE_KEYS:
-      {
-        /* Generate ECDH P-256 key pair */
-        EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id (EVP_PKEY_EC, NULL);
-        EVP_PKEY_keygen_init (pctx);
-        EVP_PKEY_CTX_set_ec_paramgen_curve_nid (pctx, NID_X9_62_prime256v1);
-        EVP_PKEY_keygen (pctx, &ps->client_key);
-        EVP_PKEY_CTX_free (pctx);
-
-        if (!ps->client_key)
-          {
-            fp_warn ("ECDH key generation failed");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        fp_info ("Generated ECDH client key pair");
-        fpi_ssm_next_state (ssm);
-      }
+      pair_generate_keys (ssm, self);
       break;
 
     case PAIR_PARTITION_FLASH_SEND:
-      {
-        /* Extract public key coordinates (little-endian) */
-        BIGNUM *pub_x_bn = NULL, *pub_y_bn = NULL;
-        EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_X, &pub_x_bn);
-        EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_Y, &pub_y_bn);
-
-        guint8 pub_x_be[32], pub_y_be[32];
-        guint8 pub_x_le[32], pub_y_le[32];
-
-        BN_bn2binpad (pub_x_bn, pub_x_be, 32);
-        BN_bn2binpad (pub_y_bn, pub_y_be, 32);
-        BN_free (pub_x_bn);
-        BN_free (pub_y_bn);
-
-        /* Convert big-endian → little-endian (python-validity uses LE) */
-        for (int i = 0; i < 32; i++)
-          {
-            pub_x_le[i] = pub_x_be[31 - i];
-            pub_y_le[i] = pub_y_be[31 - i];
-          }
-
-        /* Build CMD 0x4f */
-        gsize cmd_len;
-        g_autofree guint8 *cmd = validity_pair_build_partition_flash_cmd (
-          &ps->flash_ic,
-          ps->dev_desc->flash_layout,
-          pub_x_le, pub_y_le,
-          &cmd_len);
-
-        if (!cmd)
-          {
-            fp_warn ("Failed to build partition_flash command");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        fp_info ("Sending partition_flash (CMD 0x4f): %" G_GSIZE_FORMAT " bytes",
-                 cmd_len);
-
-        /* NOTE: partition_flash is sent via raw USB (TLS not yet active).
-         * python-validity sends it through tls.cmd() which falls back to
-         * raw USB when secure_rx/secure_tx are false. */
-        vcsfw_cmd_send (self, ssm, cmd, cmd_len, NULL);
-      }
+      pair_partition_flash_send (ssm, self);
       break;
 
     case PAIR_PARTITION_FLASH_RECV:
-      {
-        if (self->cmd_response_status == 0x0404)
-          {
-            /* 0x0404 = partitions already exist (half-initialized device).
-             * Factory reset will wipe flash, then reboot. Next device open
-             * will start with a clean slate and full pairing will succeed. */
-            fp_info ("Flash already partitioned (0x0404) — factory reset needed");
-            fpi_ssm_next_state (ssm);
-            return;
-          }
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("partition_flash failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Response: [cert_len:4LE][cert_data:cert_len][...] */
-        if (self->cmd_response_data && self->cmd_response_len >= 4)
-          {
-            guint32 cert_len = FP_READ_UINT32_LE (self->cmd_response_data);
-            if (cert_len <= self->cmd_response_len - 4)
-              {
-                ps->server_cert = g_memdup2 (self->cmd_response_data + 4,
-                                             cert_len);
-                ps->server_cert_len = cert_len;
-                fp_info ("Received server certificate: %u bytes", cert_len);
-              }
-          }
-
-        /* Skip factory reset states — go straight to CMD50 */
-        fpi_ssm_jump_to_state (ssm, PAIR_CMD50_SEND);
-      }
+      pair_partition_flash_recv (ssm, self);
       break;
 
     case PAIR_FACTORY_RESET_SEND:
-      {
-        /* CMD 0x10 + 0x61 zero bytes: wipes flash partition table.
-         * python-validity: usb.cmd(b'\x10' + b'\0' * 0x61) */
-        guint8 cmd[98];
-        memset (cmd, 0, sizeof (cmd));
-        cmd[0] = 0x10;
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_factory_reset_send (ssm, self);
       break;
 
     case PAIR_FACTORY_RESET_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("Factory reset cmd 0x10 status=0x%04x",
-                   self->cmd_response_status);
-        else
-          fp_info ("Factory reset complete — rebooting sensor");
-
-        /* Reboot; next device open will pair from clean state */
-        fpi_ssm_jump_to_state (ssm, PAIR_REBOOT_SEND);
-      }
+      pair_factory_reset_recv (ssm, self);
       break;
 
     case PAIR_CMD50_SEND:
-      {
-        /* CMD 0x50: get ECDH server parameters
-         * python-validity: usb.cmd(unhex('50')) */
-        guint8 cmd[] = { VCSFW_CMD_GET_ECDH };
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_cmd50_send (ssm, self);
       break;
 
     case PAIR_CMD50_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("CMD 0x50 failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      pair_cmd50_recv (ssm, self);
       break;
 
     case PAIR_CMD50_PROCESS:
-      {
-        /* Response: [length:4LE][zeros:...][ecdh_blob:400]
-         * python-validity:
-         *   l, = unpack('<L', rsp[:4])
-         *   zeroes, rsp = rsp[4:-400], rsp[-400:] */
-        if (!self->cmd_response_data || self->cmd_response_len < 404)
-          {
-            fp_warn ("CMD 0x50 response too short: %" G_GSIZE_FORMAT,
-                     self->cmd_response_len);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        guint32 resp_len = FP_READ_UINT32_LE (self->cmd_response_data);
-        const guint8 *ecdh_data = self->cmd_response_data +
-                                  self->cmd_response_len - 400;
-
-        fp_info ("CMD 0x50 response: declared_len=%u, actual=%" G_GSIZE_FORMAT,
-                 resp_len, self->cmd_response_len);
-
-        /* Store ECDH blob: handle_ecdh stores raw blob, extracts pubkey.
-         * We store it for TLS flash persistence and set up tls.ecdh_q
-         * via the existing validity_tls code path. */
-        ps->ecdh_blob = g_memdup2 (ecdh_data, 400);
-        ps->ecdh_blob_len = 400;
-
-        /* Parse ECDH blob to extract server public key.
-         * This sets self->tls.ecdh_q and ecdh_blob. */
-        self->tls.ecdh_blob = g_memdup2 (ecdh_data, 400);
-        self->tls.ecdh_blob_len = 400;
-
-        /* Extract X,Y coordinates from ECDH blob for ecdh_q.
-         * Format: [header:8][x:32 LE][padding:36][y:32 LE][...] */
-        const guint8 *x_le = ecdh_data + TLS_ECDH_X_OFFSET;
-        const guint8 *y_le = ecdh_data + TLS_ECDH_Y_OFFSET;
-
-        guint8 x_be[32], y_be[32];
-        for (int i = 0; i < 32; i++)
-          {
-            x_be[i] = x_le[31 - i];
-            y_be[i] = y_le[31 - i];
-          }
-
-        /* Build ECDH server public key */
-        OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new ();
-        OSSL_PARAM_BLD_push_utf8_string (bld, OSSL_PKEY_PARAM_GROUP_NAME,
-                                         "prime256v1", 0);
-        guint8 pub_uncompressed[65];
-        pub_uncompressed[0] = 0x04;
-        memcpy (pub_uncompressed + 1, x_be, 32);
-        memcpy (pub_uncompressed + 33, y_be, 32);
-        OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
-                                          pub_uncompressed, 65);
-
-        OSSL_PARAM *params = OSSL_PARAM_BLD_to_param (bld);
-        EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL);
-        EVP_PKEY_fromdata_init (ctx);
-        EVP_PKEY_fromdata (ctx, &self->tls.ecdh_q, EVP_PKEY_PUBLIC_KEY, params);
-        EVP_PKEY_CTX_free (ctx);
-        OSSL_PARAM_free (params);
-        OSSL_PARAM_BLD_free (bld);
-
-        if (!self->tls.ecdh_q)
-          {
-            fp_warn ("Failed to build ECDH server public key");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Encrypt client private key → priv_blob (handle_priv)
-         * python-validity: tls.handle_priv(encrypt_key(client_private, client_public)) */
-
-        /* First, derive PSK if not already done */
-        validity_tls_derive_psk (&self->tls);
-
-        /* Extract private key scalar (little-endian) */
-        BIGNUM *priv_bn = NULL;
-        EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_PRIV_KEY, &priv_bn);
-
-        guint8 priv_be[32], priv_le[32];
-        BN_bn2binpad (priv_bn, priv_be, 32);
-        BN_free (priv_bn);
-
-        for (int i = 0; i < 32; i++)
-          priv_le[i] = priv_be[31 - i];
-
-        /* Get public key LE coords */
-        BIGNUM *pub_x_bn = NULL, *pub_y_bn = NULL;
-        EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_X, &pub_x_bn);
-        EVP_PKEY_get_bn_param (ps->client_key, OSSL_PKEY_PARAM_EC_PUB_Y, &pub_y_bn);
-
-        guint8 pub_x_be2[32], pub_y_be2[32];
-        guint8 pub_x_le2[32], pub_y_le2[32];
-        BN_bn2binpad (pub_x_bn, pub_x_be2, 32);
-        BN_bn2binpad (pub_y_bn, pub_y_be2, 32);
-        BN_free (pub_x_bn);
-        BN_free (pub_y_bn);
-
-        for (int i = 0; i < 32; i++)
-          {
-            pub_x_le2[i] = pub_x_be2[31 - i];
-            pub_y_le2[i] = pub_y_be2[31 - i];
-          }
-
-        gsize priv_blob_len;
-        ps->priv_blob = validity_pair_encrypt_key (priv_le, pub_x_le2, pub_y_le2,
-                                                   self->tls.psk_encryption_key,
-                                                   self->tls.psk_validation_key,
-                                                   &priv_blob_len);
-        ps->priv_blob_len = priv_blob_len;
-
-        /* Also store in TLS state for handle_priv path */
-        self->tls.priv_blob = g_memdup2 (ps->priv_blob, ps->priv_blob_len);
-        self->tls.priv_blob_len = ps->priv_blob_len;
-
-        /* Store server cert in TLS state too */
-        if (ps->server_cert)
-          {
-            self->tls.tls_cert = g_memdup2 (ps->server_cert, ps->server_cert_len);
-            self->tls.tls_cert_len = ps->server_cert_len;
-          }
-
-        /* Set priv_key — the TLS handshake needs the actual EC private key
-        * (EVP_PKEY*) to sign cert_verify. We have it as ps->client_key. */
-        if (self->tls.priv_key)
-          EVP_PKEY_free (self->tls.priv_key);
-        self->tls.priv_key = EVP_PKEY_dup (ps->client_key);
-
-        OPENSSL_cleanse (priv_le, sizeof (priv_le));
-        OPENSSL_cleanse (priv_be, sizeof (priv_be));
-
-        fp_info ("ECDH exchange complete, private key encrypted");
-        fpi_ssm_next_state (ssm);
-      }
+      pair_cmd50_process (ssm, self);
       break;
 
     case PAIR_CLEANUPS_SEND:
-      {
-        /* CMD 0x1a: call_cleanups after CMD 0x50
-         * python-validity: call_cleanups() in finally block */
-        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_cleanups_send (ssm, self);
       break;
 
     case PAIR_CLEANUPS_RECV:
-      {
-        /* Ignore "nothing to commit" (0x0491) status */
-        if (self->cmd_response_status != VCSFW_STATUS_OK &&
-            self->cmd_response_status != 0x0491)
-          fp_warn ("cleanups failed: status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
-      break;
-
-    /* ---- Phase 2: TLS handshake ---- */
+      pair_cleanups_recv (ssm, self);
 
     case PAIR_TLS_HANDSHAKE:
-      {
-        /* Establish TLS session — python-validity: tls.open()
-         * Uses subsm: tls_ssm completion/failure propagates to pair SSM.
-         * NOTE: do NOT overwrite self->open_ssm here — it must remain
-         * pointing to the open SSM for pair_ssm_done to work. */
-        FpiSsm *tls_ssm = fpi_ssm_new (dev,
-                                       validity_tls_handshake_run_state,
-                                       TLS_HS_NUM_STATES);
-        fpi_ssm_start_subsm (ssm, tls_ssm);
-      }
-      break;
-
-    /* ---- Phase 3: Flash erase (TLS-wrapped) ---- */
+      pair_tls_handshake (ssm, self);
 
     case PAIR_ERASE_DBE_SEND:
-      {
-        /* Send db_write_enable before each erase
-         * python-validity: erase_flash() → tls.cmd(db_write_enable) */
-        fp_info ("Erasing partition %u (step %u/%u)",
-                 pair_erase_partition_ids[ps->erase_step],
-                 ps->erase_step + 1,
-                 (guint) VALIDITY_PAIR_NUM_ERASE_STEPS);
-
-        vcsfw_tls_cmd_send (self, ssm,
-                            ps->dev_desc->db_write_enable,
-                            ps->dev_desc->db_write_enable_len, NULL);
-      }
+      pair_erase_dbe_send (ssm, self);
       break;
 
     case PAIR_ERASE_DBE_RECV:
@@ -1161,65 +1441,26 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_ERASE_SEND:
-      {
-        /* CMD 0x3f: erase partition */
-        guint8 cmd[2];
-        cmd[0] = VCSFW_CMD_ERASE_FLASH;
-        cmd[1] = pair_erase_partition_ids[ps->erase_step];
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_erase_send (ssm, self);
       break;
 
     case PAIR_ERASE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("erase partition %u failed: status=0x%04x",
-                   pair_erase_partition_ids[ps->erase_step],
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      pair_erase_recv (ssm, self);
       break;
 
     case PAIR_ERASE_CLEAN_SEND:
-      {
-        /* CMD 0x1a: call_cleanups after erase */
-        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_erase_clean_send (ssm, self);
       break;
 
     case PAIR_ERASE_CLEAN_RECV:
-      {
-        /* Ignore "nothing to commit" */
-        if (self->cmd_response_status != VCSFW_STATUS_OK &&
-            self->cmd_response_status != 0x0491)
-          fp_warn ("post-erase cleanups status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      pair_erase_clean_recv (ssm, self);
       break;
 
     case PAIR_ERASE_LOOP:
-      {
-        ps->erase_step++;
-        if (ps->erase_step < VALIDITY_PAIR_NUM_ERASE_STEPS)
-          {
-            fpi_ssm_jump_to_state (ssm, PAIR_ERASE_DBE_SEND);
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
-      break;
-
-    /* ---- Phase 4: Write TLS flash (TLS-wrapped) ---- */
+      pair_erase_loop (ssm, self);
 
     case PAIR_WRITE_DBE_SEND:
-      {
-        /* db_write_enable before write_flash */
-        vcsfw_tls_cmd_send (self, ssm,
-                            ps->dev_desc->db_write_enable,
-                            ps->dev_desc->db_write_enable_len, NULL);
-      }
+      pair_write_dbe_send (ssm, self);
       break;
 
     case PAIR_WRITE_DBE_RECV:
@@ -1227,80 +1468,27 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_WRITE_FLASH_SEND:
-      {
-        /* Build TLS flash image */
-        gsize flash_len;
-        g_autofree guint8 *flash_data =
-          validity_pair_build_tls_flash (ps, &flash_len);
-
-        /* CMD 0x41: WRITE_FLASH
-         * Format: [0x41][partition:1][flag:1][reserved:2][offset:4LE][size:4LE][data]
-         * python-validity: pack('<BBBHLL', 0x41, partition, 1, 0, addr, len(buf)) + buf */
-        gsize cmd_len = 1 + 1 + 1 + 2 + 4 + 4 + flash_len;
-        guint8 *cmd = g_malloc0 (cmd_len);
-        cmd[0] = VCSFW_CMD_WRITE_FLASH;
-        cmd[1] = 1;  /* partition 1 (cert store) */
-        cmd[2] = 1;  /* flag */
-        /* cmd[3..4] = 0 (reserved, from g_malloc0) */
-        FP_WRITE_UINT32_LE (cmd + 5, 0);  /* offset = 0 */
-        FP_WRITE_UINT32_LE (cmd + 9, (guint32) flash_len);
-        memcpy (cmd + 13, flash_data, flash_len);
-
-        fp_info ("Writing TLS flash: %" G_GSIZE_FORMAT " bytes to partition 1",
-                 flash_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      pair_write_flash_send (ssm, self);
       break;
 
     case PAIR_WRITE_FLASH_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("write_flash failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      pair_write_flash_recv (ssm, self);
       break;
 
     case PAIR_WRITE_CLEAN_SEND:
-      {
-        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_write_clean_send (ssm, self);
       break;
 
     case PAIR_WRITE_CLEAN_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK &&
-            self->cmd_response_status != 0x0491)
-          fp_warn ("post-write cleanups status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
-      break;
-
-    /* ---- Phase 5: Reboot ---- */
+      pair_write_clean_recv (ssm, self);
 
     case PAIR_REBOOT_SEND:
-      {
-        /* Reboot: 0x05 0x02 0x00 (python-validity: tls.cmd(unhex('050200')))
-         * Use raw USB — TLS may not be established (factory reset path). */
-        guint8 cmd[] = { VCSFW_CMD_REBOOT, 0x02, 0x00 };
-        ps->reboot_pending = TRUE;
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      pair_reboot_send (ssm, self);
       break;
 
     case PAIR_REBOOT_RECV:
-      {
-        fp_info ("Reboot command sent — device will re-enumerate");
-        fpi_ssm_next_state (ssm);
-      }
+      fp_info ("Reboot command sent — device will re-enumerate");
+      fpi_ssm_next_state (ssm);
       break;
 
     case PAIR_DONE:

@@ -1725,6 +1725,23 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
  * TLS Flash Read SSM (reads flash partition 1 over USB)
  * ================================================================ */
 
+static void
+tls_flash_read_cmd (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* READ_FLASH(partition=1, offset=0, size=0x1000)
+   * Format from python-validity: pack('<BBBHLL', 0x40, partition, 1, 0, addr, size) */
+  guint8 cmd[13];
+
+  cmd[0] = VCSFW_CMD_READ_FLASH;
+  cmd[1] = 0x01;           /* partition */
+  cmd[2] = 0x01;           /* access flag */
+  FP_WRITE_UINT16_LE (&cmd[3], 0x0000);  /* reserved */
+  FP_WRITE_UINT32_LE (&cmd[5], 0x0000);  /* offset */
+  FP_WRITE_UINT32_LE (&cmd[9], 0x1000);  /* size */
+  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
 void
 validity_tls_flash_read_run_state (FpiSsm   *ssm,
                                    FpDevice *dev)
@@ -1734,18 +1751,7 @@ validity_tls_flash_read_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case TLS_FLASH_READ_CMD:
-      {
-        /* READ_FLASH(partition=1, offset=0, size=0x1000)
-         * Format from python-validity: pack('<BBBHLL', 0x40, partition, 1, 0, addr, size) */
-        guint8 cmd[13];
-        cmd[0] = VCSFW_CMD_READ_FLASH;
-        cmd[1] = 0x01;           /* partition */
-        cmd[2] = 0x01;           /* access flag */
-        FP_WRITE_UINT16_LE (&cmd[3], 0x0000);  /* reserved */
-        FP_WRITE_UINT32_LE (&cmd[5], 0x0000);  /* offset */
-        FP_WRITE_UINT32_LE (&cmd[9], 0x1000);  /* size */
-        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      tls_flash_read_cmd (ssm, self);
       break;
 
     case TLS_FLASH_READ_RECV:
@@ -1817,111 +1823,154 @@ tls_raw_recv_cb (FpiUsbTransfer *transfer,
   fpi_ssm_next_state (transfer->ssm);
 }
 
+static void
+tls_hs_send_client_hello (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  gsize cmd_len;
+  guint8 *cmd = validity_tls_build_client_hello (&self->tls, &cmd_len);
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, cmd_len);
+  memcpy (transfer->buffer, cmd, cmd_len);
+  g_free (cmd);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+tls_hs_recv_server_hello (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  /* Receive raw TLS records (ServerHello + CertReq + ServerHelloDone) */
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           tls_raw_recv_cb, NULL);
+}
+
+static void
+tls_hs_send_client_finish (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  /* Parse the stored ServerHello response (synchronous) */
+  GError *error = NULL;
+
+  if (!self->cmd_response_data)
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                     "TLS handshake: no ServerHello response"));
+      return;
+    }
+
+  if (!validity_tls_parse_server_hello (&self->tls,
+                                        self->cmd_response_data,
+                                        self->cmd_response_len,
+                                        &error))
+    {
+      fpi_ssm_mark_failed (ssm, error);
+      return;
+    }
+
+  /* Build and send Certificate + KeyExchange + CertVerify + CCS + Finished */
+  gsize cmd_len;
+  guint8 *cmd = validity_tls_build_client_finish (&self->tls, &cmd_len);
+
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->short_is_error = TRUE;
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, cmd_len);
+  memcpy (transfer->buffer, cmd, cmd_len);
+  g_free (cmd);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           fpi_ssm_usb_transfer_cb, NULL);
+}
+
+static void
+tls_hs_recv_server_finish (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpiUsbTransfer *transfer;
+
+  /* Receive raw TLS records (CCS + encrypted Finished) */
+  transfer = fpi_usb_transfer_new (dev);
+  transfer->ssm = ssm;
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
+                              VALIDITY_MAX_TRANSFER_LEN);
+  fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
+                           tls_raw_recv_cb, NULL);
+}
+
+static void
+tls_hs_parse_server_finish (FpiSsm            *ssm,
+                            FpiDeviceValidity *self)
+{
+  GError *error = NULL;
+
+  if (!self->cmd_response_data)
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                     "TLS handshake: no ServerFinish response"));
+      return;
+    }
+
+  if (!validity_tls_parse_server_finish (&self->tls,
+                                         self->cmd_response_data,
+                                         self->cmd_response_len,
+                                         &error))
+    {
+      fpi_ssm_mark_failed (ssm, error);
+      return;
+    }
+
+  fp_info ("TLS session established (secure_rx=%d secure_tx=%d)",
+           self->tls.secure_rx, self->tls.secure_tx);
+  fpi_ssm_mark_completed (ssm);
+}
+
 void
 validity_tls_handshake_run_state (FpiSsm   *ssm,
                                   FpDevice *dev)
 {
   FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-  FpiUsbTransfer *transfer;
 
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case TLS_HS_SEND_CLIENT_HELLO:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_tls_build_client_hello (&self->tls, &cmd_len);
-
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->short_is_error = TRUE;
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, cmd_len);
-        memcpy (transfer->buffer, cmd, cmd_len);
-        g_free (cmd);
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      tls_hs_send_client_hello (ssm, self);
       break;
 
     case TLS_HS_RECV_SERVER_HELLO:
-      /* Receive raw TLS records (ServerHello + CertReq + ServerHelloDone) */
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               tls_raw_recv_cb, NULL);
+      tls_hs_recv_server_hello (ssm, self);
       break;
 
     case TLS_HS_SEND_CLIENT_FINISH:
-      {
-        /* Parse the stored ServerHello response (synchronous) */
-        GError *error = NULL;
-        if (!self->cmd_response_data)
-          {
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                           "TLS handshake: no ServerHello response"));
-            return;
-          }
-
-        if (!validity_tls_parse_server_hello (&self->tls,
-                                              self->cmd_response_data,
-                                              self->cmd_response_len,
-                                              &error))
-          {
-            fpi_ssm_mark_failed (ssm, error);
-            return;
-          }
-
-        /* Build and send Certificate + KeyExchange + CertVerify + CCS + Finished */
-        gsize cmd_len;
-        guint8 *cmd = validity_tls_build_client_finish (&self->tls, &cmd_len);
-
-        transfer = fpi_usb_transfer_new (dev);
-        transfer->short_is_error = TRUE;
-        transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, cmd_len);
-        memcpy (transfer->buffer, cmd, cmd_len);
-        g_free (cmd);
-        fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                                 fpi_ssm_usb_transfer_cb, NULL);
-      }
+      tls_hs_send_client_finish (ssm, self);
       break;
 
     case TLS_HS_RECV_SERVER_FINISH:
-      /* Receive raw TLS records (CCS + encrypted Finished) */
-      transfer = fpi_usb_transfer_new (dev);
-      transfer->ssm = ssm;
-      fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_IN,
-                                  VALIDITY_MAX_TRANSFER_LEN);
-      fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
-                               tls_raw_recv_cb, NULL);
+      tls_hs_recv_server_finish (ssm, self);
       break;
 
     case TLS_HS_PARSE_SERVER_FINISH:
-      {
-        GError *error = NULL;
-        if (!self->cmd_response_data)
-          {
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                           "TLS handshake: no ServerFinish response"));
-            return;
-          }
-
-        if (!validity_tls_parse_server_finish (&self->tls,
-                                               self->cmd_response_data,
-                                               self->cmd_response_len,
-                                               &error))
-          {
-            fpi_ssm_mark_failed (ssm, error);
-            return;
-          }
-
-        fp_info ("TLS session established (secure_rx=%d secure_tx=%d)",
-                 self->tls.secure_rx, self->tls.secure_tx);
-        fpi_ssm_mark_completed (ssm);
-      }
+      tls_hs_parse_server_finish (ssm, self);
       break;
+
     }
 }

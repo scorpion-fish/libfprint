@@ -318,6 +318,158 @@ validity_find_gallery_match (GPtrArray *gallery,
  * ================================================================ */
 
 static void
+verify_build_capture (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_capture_build_cmd_02 (&self->capture,
+                                               self->sensor.type_info,
+                                               VALIDITY_CAPTURE_IDENTIFY,
+                                               &cmd_len);
+
+  if (!cmd)
+    {
+      fp_warn ("Failed to build identify capture command");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+verify_capture_recv (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("Capture (identify) failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+verify_match_start (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* cmd 0x5E: match_finger */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_match_finger (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+verify_match_start_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("match_finger failed: status=0x%04x",
+               self->cmd_response_status);
+      /* No match — continue to cleanup */
+      fpi_ssm_jump_to_state (ssm, VERIFY_CLEANUP);
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+verify_get_result (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  /* cmd 0x60: get_match_result */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_match_result (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+verify_get_result_recv (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_info ("No match found (status=0x%04x)",
+               self->cmd_response_status);
+      /* Store no-match indicator */
+      g_clear_pointer (&self->bulk_data, g_free);
+      self->bulk_data_len = 0;
+    }
+  else if (self->cmd_response_data && self->cmd_response_len > 0)
+    {
+      /* Store match result for later reporting */
+      g_clear_pointer (&self->bulk_data, g_free);
+      self->bulk_data = g_memdup2 (self->cmd_response_data,
+                                   self->cmd_response_len);
+      self->bulk_data_len = self->cmd_response_len;
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+verify_cleanup (FpiSsm            *ssm,
+                FpiDeviceValidity *self)
+{
+  /* cmd 0x62: match_cleanup */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_match_cleanup (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+verify_led_on (FpiSsm            *ssm,
+               FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+}
+
+static void
+verify_get_prg_status (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
+  const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+verify_capture_stop (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* cmd 0x04: capture stop/cleanup */
+  const guint8 cmd[] = { 0x04 };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+verify_led_off (FpiSsm            *ssm,
+                FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+}
+
+static void
 verify_run_state (FpiSsm   *ssm,
                   FpDevice *dev)
 {
@@ -326,11 +478,7 @@ verify_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case VERIFY_LED_ON:
-      {
-        gsize cmd_len;
-        const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-      }
+      verify_led_on (ssm, self);
       break;
 
     case VERIFY_LED_ON_RECV:
@@ -338,23 +486,7 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_BUILD_CAPTURE:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_capture_build_cmd_02 (&self->capture,
-                                                     self->sensor.type_info,
-                                                     VALIDITY_CAPTURE_IDENTIFY,
-                                                     &cmd_len);
-        if (!cmd)
-          {
-            fp_warn ("Failed to build identify capture command");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      verify_build_capture (ssm, self);
       break;
 
     case VERIFY_CAPTURE_SEND:
@@ -362,17 +494,7 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_CAPTURE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("Capture (identify) failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      verify_capture_recv (ssm, self);
       break;
 
     case VERIFY_WAIT_FINGER:
@@ -384,11 +506,7 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_GET_PRG_STATUS:
-      {
-        /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
-        const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      verify_get_prg_status (ssm, self);
       break;
 
     case VERIFY_GET_PRG_STATUS_RECV:
@@ -397,11 +515,7 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_CAPTURE_STOP:
-      {
-        /* cmd 0x04: capture stop/cleanup */
-        const guint8 cmd[] = { 0x04 };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      verify_capture_stop (ssm, self);
       break;
 
     case VERIFY_CAPTURE_STOP_RECV:
@@ -410,27 +524,11 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_MATCH_START:
-      {
-        /* cmd 0x5E: match_finger */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_match_finger (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      verify_match_start (ssm, self);
       break;
 
     case VERIFY_MATCH_START_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("match_finger failed: status=0x%04x",
-                     self->cmd_response_status);
-            /* No match — continue to cleanup */
-            fpi_ssm_jump_to_state (ssm, VERIFY_CLEANUP);
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      verify_match_start_recv (ssm, self);
       break;
 
     case VERIFY_WAIT_MATCH_INT:
@@ -439,46 +537,15 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_GET_RESULT:
-      {
-        /* cmd 0x60: get_match_result */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_match_result (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      verify_get_result (ssm, self);
       break;
 
     case VERIFY_GET_RESULT_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_info ("No match found (status=0x%04x)",
-                     self->cmd_response_status);
-            /* Store no-match indicator */
-            g_clear_pointer (&self->bulk_data, g_free);
-            self->bulk_data_len = 0;
-          }
-        else if (self->cmd_response_data && self->cmd_response_len > 0)
-          {
-            /* Store match result for later reporting */
-            g_clear_pointer (&self->bulk_data, g_free);
-            self->bulk_data = g_memdup2 (self->cmd_response_data,
-                                         self->cmd_response_len);
-            self->bulk_data_len = self->cmd_response_len;
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      verify_get_result_recv (ssm, self);
       break;
 
     case VERIFY_CLEANUP:
-      {
-        /* cmd 0x62: match_cleanup */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_match_cleanup (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      verify_cleanup (ssm, self);
       break;
 
     case VERIFY_CLEANUP_RECV:
@@ -487,11 +554,7 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_LED_OFF:
-      {
-        gsize cmd_len;
-        const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-      }
+      verify_led_off (ssm, self);
       break;
 
     case VERIFY_LED_OFF_RECV:
@@ -613,114 +676,137 @@ validity_identify (FpDevice *device)
  * ================================================================ */
 
 static void
+list_get_storage (FpiSsm            *ssm,
+                  FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user_storage (
+    VALIDITY_STORAGE_NAME, &cmd_len);
+
+  self->list_user_idx = 0;
+  memset (&self->list_storage, 0, sizeof (self->list_storage));
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+list_get_storage_recv (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_info ("No user storage found (status=0x%04x)",
+               self->cmd_response_status);
+      fpi_ssm_jump_to_state (ssm, LIST_DONE);
+      return;
+    }
+
+  if (!self->cmd_response_data ||
+      !validity_db_parse_user_storage (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &self->list_storage))
+    {
+      fp_info ("Failed to parse user storage — no enrolled prints");
+      fpi_ssm_jump_to_state (ssm, LIST_DONE);
+      return;
+    }
+
+  fp_info ("Storage '%s': %u users",
+           self->list_storage.name ? self->list_storage.name : "",
+           self->list_storage.user_count);
+
+  if (self->list_storage.user_count == 0)
+    {
+      fpi_ssm_jump_to_state (ssm, LIST_DONE);
+      return;
+    }
+
+  self->list_user_idx = 0;
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+list_get_user (FpiSsm            *ssm,
+               FpiDeviceValidity *self)
+{
+  if (self->list_user_idx >= self->list_storage.user_count)
+    {
+      fpi_ssm_jump_to_state (ssm, LIST_DONE);
+      return;
+    }
+
+  guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
+
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user (user_dbid, &cmd_len);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+list_get_user_recv (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  GPtrArray *prints_array = fpi_ssm_get_data (ssm);
+
+  if (self->cmd_response_status == VCSFW_STATUS_OK &&
+      self->cmd_response_data)
+    {
+      ValidityUser user = { 0 };
+
+      if (validity_db_parse_user (self->cmd_response_data,
+                                  self->cmd_response_len,
+                                  &user))
+        {
+          for (guint16 i = 0; i < user.finger_count; i++)
+            {
+              FpPrint *print = fp_print_new (dev);
+              gint finger = validity_subtype_to_finger (
+                user.fingers[i].subtype);
+
+              fpi_print_set_type (print, FPI_PRINT_RAW);
+              fpi_print_set_device_stored (print, TRUE);
+              if (finger >= 0)
+                fp_print_set_finger (print, (FpFinger) finger);
+
+              g_ptr_array_add (prints_array, print);
+            }
+
+          validity_user_clear (&user);
+        }
+    }
+
+  self->list_user_idx++;
+
+  if (self->list_user_idx < self->list_storage.user_count)
+    fpi_ssm_jump_to_state (ssm, LIST_GET_USER);
+  else
+    fpi_ssm_next_state (ssm);
+}
+
+static void
 list_run_state (FpiSsm   *ssm,
                 FpDevice *dev)
 {
   FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
-  GPtrArray *prints_array = fpi_ssm_get_data (ssm);
 
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case LIST_GET_STORAGE:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user_storage (
-          VALIDITY_STORAGE_NAME, &cmd_len);
-        self->list_user_idx = 0;
-        memset (&self->list_storage, 0, sizeof (self->list_storage));
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      list_get_storage (ssm, self);
       break;
 
     case LIST_GET_STORAGE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_info ("No user storage found (status=0x%04x)",
-                     self->cmd_response_status);
-            fpi_ssm_jump_to_state (ssm, LIST_DONE);
-            return;
-          }
-
-        if (!self->cmd_response_data ||
-            !validity_db_parse_user_storage (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &self->list_storage))
-          {
-            fp_info ("Failed to parse user storage — no enrolled prints");
-            fpi_ssm_jump_to_state (ssm, LIST_DONE);
-            return;
-          }
-
-        fp_info ("Storage '%s': %u users",
-                 self->list_storage.name ? self->list_storage.name : "",
-                 self->list_storage.user_count);
-
-        if (self->list_storage.user_count == 0)
-          {
-            fpi_ssm_jump_to_state (ssm, LIST_DONE);
-            return;
-          }
-
-        self->list_user_idx = 0;
-        fpi_ssm_next_state (ssm);
-      }
+      list_get_storage_recv (ssm, self);
       break;
 
     case LIST_GET_USER:
-      {
-        if (self->list_user_idx >= self->list_storage.user_count)
-          {
-            fpi_ssm_jump_to_state (ssm, LIST_DONE);
-            return;
-          }
-
-        guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
-
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user (user_dbid, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      list_get_user (ssm, self);
       break;
 
     case LIST_GET_USER_RECV:
-      {
-        if (self->cmd_response_status == VCSFW_STATUS_OK &&
-            self->cmd_response_data)
-          {
-            ValidityUser user = { 0 };
-
-            if (validity_db_parse_user (self->cmd_response_data,
-                                        self->cmd_response_len,
-                                        &user))
-              {
-                for (guint16 i = 0; i < user.finger_count; i++)
-                  {
-                    FpPrint *print = fp_print_new (dev);
-                    gint finger = validity_subtype_to_finger (
-                      user.fingers[i].subtype);
-
-                    fpi_print_set_type (print, FPI_PRINT_RAW);
-                    fpi_print_set_device_stored (print, TRUE);
-                    if (finger >= 0)
-                      fp_print_set_finger (print, (FpFinger) finger);
-
-                    g_ptr_array_add (prints_array, print);
-                  }
-
-                validity_user_clear (&user);
-              }
-          }
-
-        self->list_user_idx++;
-
-        if (self->list_user_idx < self->list_storage.user_count)
-          fpi_ssm_jump_to_state (ssm, LIST_GET_USER);
-        else
-          fpi_ssm_next_state (ssm);
-      }
+      list_get_user_recv (ssm, self);
       break;
 
     case LIST_DONE:
@@ -767,6 +853,149 @@ validity_list (FpDevice *device)
  * Delete print — remove a fingerprint record from the sensor DB
  * ================================================================ */
 
+
+static void
+delete_get_storage (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user_storage (
+    VALIDITY_STORAGE_NAME, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+delete_get_storage_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+
+  /* Parse into list_storage (shared with list SSM, not concurrent) */
+  validity_user_storage_clear (&self->list_storage);
+  if (!self->cmd_response_data ||
+      !validity_db_parse_user_storage (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &self->list_storage))
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+
+  self->delete_storage_dbid = self->list_storage.dbid;
+
+  /* Extract finger subtype from the print to delete */
+  {
+    FpPrint *print = NULL;
+    fpi_device_get_delete_data (dev, &print);
+
+    FpFinger finger = fp_print_get_finger (print);
+    self->delete_finger_subtype = validity_finger_to_subtype (finger);
+  }
+
+  self->list_user_idx = 0;
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+delete_lookup_user (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* Look up the user matching the print to delete.
+   * Iterate users to find one with a matching finger subtype.
+   * python-validity: db.lookup_user(identity) */
+  if (self->list_user_idx >= self->list_storage.user_count)
+    {
+      /* No matching finger found across all users */
+      fp_info ("Delete: no matching finger (subtype=%u) found in DB",
+               self->delete_finger_subtype);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+
+  {
+    guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
+    gsize cmd_len;
+    guint8 *cmd = validity_db_build_cmd_get_user (user_dbid, &cmd_len);
+    vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+    g_free (cmd);
+  }
+}
+
+static void
+delete_lookup_user_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  /* Parse user and look for the finger to delete */
+  if (self->cmd_response_status == VCSFW_STATUS_OK &&
+      self->cmd_response_data)
+    {
+      ValidityUser user = { 0 };
+      if (validity_db_parse_user (self->cmd_response_data,
+                                  self->cmd_response_len,
+                                  &user))
+        {
+          for (guint16 i = 0; i < user.finger_count; i++)
+            {
+              if (user.fingers[i].subtype == self->delete_finger_subtype)
+                {
+                  /* Found matching finger — store dbid for deletion */
+                  self->delete_finger_dbid = user.fingers[i].dbid;
+                  validity_user_clear (&user);
+                  fpi_ssm_next_state (ssm);
+                  return;
+                }
+            }
+          validity_user_clear (&user);
+        }
+    }
+
+  /* Try next user — jump back to DELETE_LOOKUP_USER */
+  self->list_user_idx++;
+  fpi_ssm_jump_to_state (ssm, DELETE_LOOKUP_USER);
+}
+
+static void
+delete_del_record (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  /* Delete the finger record via cmd 0x48
+   * python-validity: db.del_record(dbid) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_del_record (
+    self->delete_finger_dbid, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+delete_del_record_recv (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("del_record failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  fp_info ("Deleted finger record: dbid=%u", self->delete_finger_dbid);
+  fpi_ssm_next_state (ssm);
+}
+
 static void
 delete_run_state (FpiSsm   *ssm,
                   FpDevice *dev)
@@ -776,135 +1005,27 @@ delete_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case DELETE_GET_STORAGE:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user_storage (
-          VALIDITY_STORAGE_NAME, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      delete_get_storage (ssm, self);
       break;
 
     case DELETE_GET_STORAGE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
-            return;
-          }
-
-        /* Parse into list_storage (shared with list SSM, not concurrent) */
-        validity_user_storage_clear (&self->list_storage);
-        if (!self->cmd_response_data ||
-            !validity_db_parse_user_storage (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &self->list_storage))
-          {
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
-            return;
-          }
-
-        self->delete_storage_dbid = self->list_storage.dbid;
-
-        /* Extract finger subtype from the print to delete */
-        {
-          FpPrint *print = NULL;
-          fpi_device_get_delete_data (dev, &print);
-
-          FpFinger finger = fp_print_get_finger (print);
-          self->delete_finger_subtype = validity_finger_to_subtype (finger);
-        }
-
-        self->list_user_idx = 0;
-        fpi_ssm_next_state (ssm);
-      }
+      delete_get_storage_recv (ssm, self);
       break;
 
     case DELETE_LOOKUP_USER:
-      {
-        /* Look up the user matching the print to delete.
-         * Iterate users to find one with a matching finger subtype.
-         * python-validity: db.lookup_user(identity) */
-        if (self->list_user_idx >= self->list_storage.user_count)
-          {
-            /* No matching finger found across all users */
-            fp_info ("Delete: no matching finger (subtype=%u) found in DB",
-                     self->delete_finger_subtype);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
-            return;
-          }
-
-        {
-          guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
-          gsize cmd_len;
-          guint8 *cmd = validity_db_build_cmd_get_user (user_dbid, &cmd_len);
-          vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-          g_free (cmd);
-        }
-      }
+      delete_lookup_user (ssm, self);
       break;
 
     case DELETE_LOOKUP_USER_RECV:
-      {
-        /* Parse user and look for the finger to delete */
-        if (self->cmd_response_status == VCSFW_STATUS_OK &&
-            self->cmd_response_data)
-          {
-            ValidityUser user = { 0 };
-            if (validity_db_parse_user (self->cmd_response_data,
-                                        self->cmd_response_len,
-                                        &user))
-              {
-                for (guint16 i = 0; i < user.finger_count; i++)
-                  {
-                    if (user.fingers[i].subtype == self->delete_finger_subtype)
-                      {
-                        /* Found matching finger — store dbid for deletion */
-                        self->delete_finger_dbid = user.fingers[i].dbid;
-                        validity_user_clear (&user);
-                        fpi_ssm_next_state (ssm);
-                        return;
-                      }
-                  }
-                validity_user_clear (&user);
-              }
-          }
-
-        /* Try next user — jump back to DELETE_LOOKUP_USER */
-        self->list_user_idx++;
-        fpi_ssm_jump_to_state (ssm, DELETE_LOOKUP_USER);
-      }
+      delete_lookup_user_recv (ssm, self);
       break;
 
     case DELETE_DEL_RECORD:
-      {
-        /* Delete the finger record via cmd 0x48
-         * python-validity: db.del_record(dbid) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_del_record (
-          self->delete_finger_dbid, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      delete_del_record (ssm, self);
       break;
 
     case DELETE_DEL_RECORD_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("del_record failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        fp_info ("Deleted finger record: dbid=%u", self->delete_finger_dbid);
-        fpi_ssm_next_state (ssm);
-      }
+      delete_del_record_recv (ssm, self);
       break;
 
     case DELETE_DONE:
@@ -941,6 +1062,74 @@ validity_delete (FpDevice *device)
  * ================================================================ */
 
 static void
+clear_get_storage (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user_storage (
+    VALIDITY_STORAGE_NAME, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+clear_get_storage_recv (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+
+  validity_user_storage_clear (&self->list_storage);
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK ||
+      !self->cmd_response_data ||
+      !validity_db_parse_user_storage (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &self->list_storage))
+    {
+      /* No storage or parse error — nothing to clear */
+      fpi_ssm_jump_to_state (ssm, CLEAR_DONE);
+      return;
+    }
+
+  self->list_user_idx = 0;
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+clear_del_user (FpiSsm            *ssm,
+                FpiDeviceValidity *self)
+{
+
+  if (self->list_user_idx >= self->list_storage.user_count)
+    {
+      fpi_ssm_jump_to_state (ssm, CLEAR_DONE);
+      return;
+    }
+
+  guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
+
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_del_record (user_dbid, &cmd_len);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+clear_del_user_recv (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("clear_storage: del_record(dbid=%u) failed: status=0x%04x",
+             self->list_storage.user_dbids[self->list_user_idx],
+             self->cmd_response_status);
+
+  self->list_user_idx++;
+  fpi_ssm_jump_to_state (ssm, CLEAR_DEL_USER);
+}
+
+static void
 clear_run_state (FpiSsm   *ssm,
                  FpDevice *dev)
 {
@@ -949,62 +1138,19 @@ clear_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case CLEAR_GET_STORAGE:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user_storage (
-          VALIDITY_STORAGE_NAME, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      clear_get_storage (ssm, self);
       break;
 
     case CLEAR_GET_STORAGE_RECV:
-      {
-        validity_user_storage_clear (&self->list_storage);
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK ||
-            !self->cmd_response_data ||
-            !validity_db_parse_user_storage (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &self->list_storage))
-          {
-            /* No storage or parse error — nothing to clear */
-            fpi_ssm_jump_to_state (ssm, CLEAR_DONE);
-            return;
-          }
-
-        self->list_user_idx = 0;
-        fpi_ssm_next_state (ssm);
-      }
+      clear_get_storage_recv (ssm, self);
       break;
 
     case CLEAR_DEL_USER:
-      {
-        if (self->list_user_idx >= self->list_storage.user_count)
-          {
-            fpi_ssm_jump_to_state (ssm, CLEAR_DONE);
-            return;
-          }
-
-        guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
-
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_del_record (user_dbid, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      clear_del_user (ssm, self);
       break;
 
     case CLEAR_DEL_USER_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("clear_storage: del_record(dbid=%u) failed: status=0x%04x",
-                   self->list_storage.user_dbids[self->list_user_idx],
-                   self->cmd_response_status);
-
-        self->list_user_idx++;
-        fpi_ssm_jump_to_state (ssm, CLEAR_DEL_USER);
-      }
+      clear_del_user_recv (ssm, self);
       break;
 
     case CLEAR_DONE:

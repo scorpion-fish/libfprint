@@ -292,6 +292,933 @@ parse_enrollment_update_response (const guint8           *data,
  * Enrollment SSM
  * ================================================================ */
 
+
+static void
+enroll_cleanup_stale (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* Close any stale enrollment session before starting fresh.
+   * Firmware may have leftover state from a previous session
+   * (e.g. if enrollment was interrupted). Send cmd 0x69 flag=0
+   * (enrollment_update_end) — errors are expected and ignored. */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
+
+  self->enroll_key = 0;
+  self->enroll_stage = 0;
+  self->scan_incomplete_count = 0;
+  g_clear_pointer (&self->enroll_template, g_free);
+  self->enroll_template_len = 0;
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_pre_get_storage (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  /* Check for existing user records that would cause 0x0526 */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user_storage (
+    VALIDITY_STORAGE_NAME, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_pre_get_storage_recv (FpiSsm            *ssm,
+                             FpiDeviceValidity *self)
+{
+  validity_user_storage_clear (&self->list_storage);
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK ||
+      !self->cmd_response_data ||
+      !validity_db_parse_user_storage (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &self->list_storage))
+    {
+      /* No storage or parse error — skip cleanup, go to enrollment */
+      fpi_ssm_jump_to_state (ssm, ENROLL_START);
+      return;
+    }
+
+  if (self->list_storage.user_count == 0)
+    {
+      fp_dbg ("No existing users — skipping pre-enrollment cleanup");
+      fpi_ssm_jump_to_state (ssm, ENROLL_START);
+      return;
+    }
+
+  fp_info ("Pre-enrollment cleanup: deleting %u existing user(s)",
+           self->list_storage.user_count);
+  self->list_user_idx = 0;
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_pre_del_user (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  if (self->list_user_idx >= self->list_storage.user_count)
+    {
+      fp_info ("Pre-enrollment cleanup done");
+      validity_user_storage_clear (&self->list_storage);
+      fpi_ssm_jump_to_state (ssm, ENROLL_START);
+      return;
+    }
+
+  guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_del_record (user_dbid, &cmd_len);
+  fp_info ("Deleting user record dbid=%u", user_dbid);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_pre_del_user_recv (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("Pre-enrollment del_record(dbid=%u) failed: status=0x%04x",
+             self->list_storage.user_dbids[self->list_user_idx],
+             self->cmd_response_status);
+
+  self->list_user_idx++;
+  fpi_ssm_jump_to_state (ssm, ENROLL_PRE_DEL_USER);
+}
+
+static void
+enroll_start (FpiSsm            *ssm,
+              FpiDeviceValidity *self)
+{
+  /* cmd 0x69 flag=1: create enrollment session */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_create_enrollment (TRUE, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_start_recv (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("create_enrollment failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_led_on_recv (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* LED is on — signal that we need a finger.
+   * PY sends capture IMMEDIATELY after glow_start_scan(), no delay.
+   * The ENROLL finger detect (chunk 0x26) needs to see the transition
+   * from no-finger to finger-down to establish a proper baseline.
+   * A delay would mean the finger is already on the sensor. */
+  fpi_device_report_finger_status_changes (
+    dev, FP_FINGER_STATUS_NEEDED, FP_FINGER_STATUS_NONE);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_build_capture (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_capture_build_cmd_02 (&self->capture,
+                                               self->sensor.type_info,
+                                               VALIDITY_CAPTURE_ENROLL,
+                                               &cmd_len);
+
+  if (!cmd)
+    {
+      fp_warn ("Failed to build enroll capture command");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_capture_recv (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("Capture command failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Now wait for finger-down interrupt */
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_wait_scan_complete (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  /* Wait for interrupt type 3 with scan_complete bit.
+   * Use 30-second timeout: enroll mode scans need proper finger contact. */
+  FpiUsbTransfer *transfer;
+
+  fpi_ssm_set_data (ssm, GINT_TO_POINTER (3), NULL);
+  transfer = fpi_usb_transfer_new (FP_DEVICE (self));
+  fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
+                                   VALIDITY_USB_INT_DATA_SIZE);
+  fpi_usb_transfer_submit (transfer, 30000,
+                           self->interrupt_cancellable,
+                           interrupt_cb, ssm);
+}
+
+static void
+enroll_capture_stop_recv (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  /* PY: no glow_end after capture — LED stays on. */
+  if (self->scan_incomplete_count > 0)
+    /* Incomplete scan: retry after a brief delay.
+     * glow_start at the top of the loop will reinitialize.
+     * PY: in the except block, just retries the whole loop. */
+    fpi_ssm_jump_to_state_delayed (ssm, ENROLL_LED_ON, 3000);
+  else
+    /* Good scan — proceed to enrollment_update_start */
+    fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_update_start (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* cmd 0x68: enrollment_update_start(key) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_enrollment_update_start (
+    self->enroll_key, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_update_start_recv (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("enrollment_update_start failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Response: new_key(4LE) */
+  if (self->cmd_response_data && self->cmd_response_len >= 4)
+    self->enroll_key = FP_READ_UINT32_LE (self->cmd_response_data);
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_wait_update_start_int (FpiSsm            *ssm,
+                              FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* PY: usb.wait_int() inside enrollment_update_start() */
+  FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
+
+  fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
+                                   VALIDITY_USB_INT_DATA_SIZE);
+  fpi_usb_transfer_submit (transfer, 0,
+                           self->interrupt_cancellable,
+                           update_interrupt_cb, ssm);
+}
+
+static void
+enroll_db_write_enable (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  /* PY: write_enable() before 1st enrollment_update */
+  gsize blob_len;
+  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+
+  vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
+}
+
+static void
+enroll_db_write_enable_recv (FpiSsm            *ssm,
+                             FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("db_write_enable (1st) failed: status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_append_image (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* cmd 0x6B: enrollment_update with current template */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_enrollment_update (
+    self->enroll_template, self->enroll_template_len, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_append_image_recv (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  /* First enrollment_update call — just triggers firmware processing.
+   * Response is status=OK with len=0; no data to parse here.
+   * The actual result comes from the second call after the interrupt. */
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("enrollment_update (trigger) non-OK: status=0x%04x — skip to update_end",
+               self->cmd_response_status);
+      /* Don't fail — firmware may be rejecting this iteration.
+       * Skip remaining enrollment_update states and go to UPDATE_END,
+       * which will proceed to LOOP_CHECK and retry or exit. */
+      fpi_ssm_jump_to_state (ssm, ENROLL_UPDATE_END);
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_cleanups (FpiSsm            *ssm,
+                 FpiDeviceValidity *self)
+{
+  /* PY: call_cleanups() in finally block of enrollment_update (1st) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_cleanups_recv (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* Status 0x0491 = nothing to commit, which is OK */
+  if (self->cmd_response_status != VCSFW_STATUS_OK &&
+      self->cmd_response_status != 0x0491)
+    fp_warn ("call_cleanups (1st) failed: status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_wait_update_int (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* PY: usb.wait_int() — wait for firmware to finish processing
+   * the enrollment image before reading the result. */
+  FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
+
+  fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
+                                   VALIDITY_USB_INT_DATA_SIZE);
+  fpi_usb_transfer_submit (transfer, 0,
+                           self->interrupt_cancellable,
+                           update_interrupt_cb, ssm);
+}
+
+static void
+enroll_db_write_enable_read (FpiSsm            *ssm,
+                             FpiDeviceValidity *self)
+{
+  /* PY: write_enable() before 2nd enrollment_update */
+  gsize blob_len;
+  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+
+  vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
+}
+
+static void
+enroll_db_write_enable_read_recv (FpiSsm            *ssm,
+                                  FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("db_write_enable (2nd) failed: status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_append_image_read (FpiSsm            *ssm,
+                          FpiDeviceValidity *self)
+{
+  /* Second cmd 0x6B: enrollment_update — reads the actual result
+   * with template/header/tid data. Same payload as the first call. */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_enrollment_update (
+    self->enroll_template, self->enroll_template_len, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_append_image_read_recv (FpiSsm            *ssm,
+                               FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("enrollment_update (read) failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Parse the enrollment update response for template/header/tid */
+  if (self->cmd_response_data && self->cmd_response_len > 0)
+    {
+      EnrollmentUpdateResult result;
+
+      fp_info ("enrollment_update read response: len=%zu",
+               self->cmd_response_len);
+
+      if (parse_enrollment_update_response (self->cmd_response_data,
+                                            self->cmd_response_len,
+                                            &result))
+        {
+          /* Update template for next iteration */
+          g_clear_pointer (&self->enroll_template, g_free);
+          if (result.template_data)
+            {
+              self->enroll_template = g_steal_pointer (&result.template_data);
+              self->enroll_template_len = result.template_len;
+              fp_info ("  template: %zu bytes", self->enroll_template_len);
+            }
+
+          if (result.header)
+            fp_info ("  header: %zu bytes", result.header_len);
+
+          /* If tid is present, enrollment is complete */
+          if (result.tid)
+            {
+              fp_info ("  tid: %zu bytes — enrollment complete!",
+                       result.tid_len);
+              g_clear_pointer (&self->bulk_data, g_free);
+              self->bulk_data = g_steal_pointer (&result.tid);
+              self->bulk_data_len = result.tid_len;
+            }
+
+          enrollment_update_result_clear (&result);
+        }
+    }
+  else
+    {
+      fp_info ("enrollment_update read response: EMPTY (len=0)");
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_cleanups_read (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  /* PY: call_cleanups() in finally block of enrollment_update (2nd) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_cleanups_read_recv (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK &&
+      self->cmd_response_status != 0x0491)
+    fp_warn ("call_cleanups (2nd) failed: status=0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_update_end (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  /* PY: enrollment_update_end() → pack('<BL', 0x69, 0)
+   * Same as create_enrollment(FALSE) — signals end of this iteration's
+   * update cycle. Called in PY's finally block for each iteration. */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_loop_check (FpiSsm            *ssm,
+                   FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  self->enroll_stage++;
+
+  /* Report progress (capped at nr_enroll_stages for the UI) */
+  if (self->enroll_stage <= VALIDITY_ENROLL_STAGES)
+    fpi_device_enroll_progress (dev, self->enroll_stage, NULL, NULL);
+
+  fp_info ("Enrollment stage %u/%u", self->enroll_stage,
+           VALIDITY_ENROLL_STAGES);
+
+  /* If we have a TID, enrollment is complete.
+   * PY calls enrollment_update_end twice: once in the finally
+   * block (ENROLL_UPDATE_END) and once more after the loop. */
+  if (self->bulk_data && self->bulk_data_len > 0)
+    {
+      fpi_ssm_jump_to_state (ssm, ENROLL_UPDATE_END2);
+      return;
+    }
+
+  /* PY loops indefinitely until TID appears.  Use a generous
+   * upper bound to avoid an infinite loop on broken firmware. */
+  if (self->enroll_stage >= 30)
+    {
+      fp_warn ("Enrollment did not complete within %u stages",
+               self->enroll_stage);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  /* Loop back for next stage */
+  fpi_ssm_jump_to_state (ssm, ENROLL_LED_ON);
+}
+
+static void
+enroll_update_end2 (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  /* PY: second enrollment_update_end() after the loop.
+   * Same command: pack('<BL', 0x69, 0) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_get_storage (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+
+  /* Discover the StgWindsor storage dbid — PY uses
+   * db.get_user_storage(name='StgWindsor').dbid for all record ops. */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_get_user_storage (
+    VALIDITY_STORAGE_NAME, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_get_storage_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  /* PY: parse_user_storage returns None on 0x04b3 (not found).
+   * init_db then creates the storage. We handle both cases. */
+  if (self->cmd_response_status == 0x04b3)
+    {
+      fp_info ("StgWindsor storage not found — creating it");
+      fpi_ssm_next_state (ssm); /* → ENROLL_INIT_STORAGE_WE */
+      return;
+    }
+
+  ValidityUserStorage stg = { 0 };
+
+  if (self->cmd_response_status != VCSFW_STATUS_OK ||
+      !self->cmd_response_data ||
+      !validity_db_parse_user_storage (self->cmd_response_data,
+                                       self->cmd_response_len, &stg))
+    {
+      fp_warn ("get_user_storage failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  self->enroll_storage_dbid = stg.dbid;
+  fp_info ("Storage dbid: %u", stg.dbid);
+  validity_user_storage_clear (&stg);
+  /* Skip storage creation states — jump to DB_WRITE_ENABLE2 */
+  fpi_ssm_jump_to_state (ssm, ENROLL_DB_WRITE_ENABLE2);
+}
+
+static void
+enroll_init_storage_we (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  /* PY: db.new_user_storate() → new_record(1, 4, 3, 'StgWindsor\0')
+   * First: db_write_enable */
+  gsize blob_len;
+  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+
+  vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
+}
+
+static void
+enroll_init_storage_we_recv (FpiSsm            *ssm,
+                             FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    fp_warn ("db_write_enable (init_storage) failed: 0x%04x",
+             self->cmd_response_status);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_init_storage_create (FpiSsm            *ssm,
+                            FpiDeviceValidity *self)
+{
+  /* PY: db.new_record(1, 4, 3, b'StgWindsor\0')
+   * parent=1 (root), type=4 (storage), storage=3, data=name */
+  const gchar *name = VALIDITY_STORAGE_NAME;
+  gsize name_len = strlen (name) + 1; /* include NUL */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_new_record (
+    1, 4, 3, (const guint8 *) name, name_len, &cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_init_storage_create_recv (FpiSsm            *ssm,
+                                 FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("create storage failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fp_info ("StgWindsor storage created successfully");
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_init_storage_clean (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_db_write_enable2 (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  /* Enable DB writes for storing the finger record */
+  gsize blob_len;
+  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+
+  vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
+}
+
+static void
+enroll_db_write_enable2_recv (FpiSsm            *ssm,
+                              FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("db_write_enable for finger creation failed: 0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Proceed to create a new user record with a UUID identity.
+   * python-validity: usr = db.new_user(identity) */
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_create_user (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* Create user with UUID identity via cmd 0x47 (new_record).
+   * python-validity: usr = db.new_user(identity)
+   * → new_record(stg.dbid, 5, stg.dbid, identity_to_bytes(identity))
+   *
+   * We generate a UUID for the user identity. */
+
+  FpPrint *print = NULL;
+  g_autofree guint8 *identity = NULL;
+  gsize identity_len;
+
+  fpi_device_get_enroll_data (dev, &print);
+
+  /* Generate a UUID string for this enrollment.
+   * Use g_uuid_string_random() for a unique per-enrollment identity. */
+  g_autofree gchar *user_id = g_uuid_string_random ();
+
+  identity = validity_db_build_identity (user_id, &identity_len);
+  if (!identity)
+    {
+      fp_warn ("Failed to build identity for user '%s'", user_id);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
+      return;
+    }
+
+  /* Store user_id in print for later retrieval (e.g. delete) */
+  GVariant *data = g_variant_new_string (user_id);
+  g_object_set_data_full (G_OBJECT (print), "validity-user-id",
+                          g_variant_ref_sink (data),
+                          (GDestroyNotify) g_variant_unref);
+
+  /* cmd 0x47: new_record(parent=storage_dbid, type=5=user, storage=storage_dbid, data=identity) */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_new_record (
+    self->enroll_storage_dbid,
+    VALIDITY_DB_RECORD_TYPE_USER,
+    self->enroll_storage_dbid,
+    identity, identity_len,
+    &cmd_len);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_create_user_recv (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("create user failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  /* Parse the new user record ID — stash for finger creation */
+  guint16 user_dbid;
+  if (self->cmd_response_data &&
+      validity_db_parse_new_record_id (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &user_dbid))
+    {
+      fp_info ("Created user record: dbid=%u", user_dbid);
+      self->enroll_user_dbid = user_dbid;
+    }
+  else
+    {
+      fp_warn ("Failed to parse new user record ID");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_create_user_cleanups (FpiSsm            *ssm,
+                             FpiDeviceValidity *self)
+{
+  /* PY: new_record always calls call_cleanups in finally block */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_db_write_enable3 (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+{
+  /* PY: new_record calls db_write_enable before each cmd 0x47 */
+  gsize blob_len;
+  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+
+  vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
+}
+
+static void
+enroll_db_write_enable3_recv (FpiSsm            *ssm,
+                              FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("db_write_enable3 failed: 0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_create_finger (FpiSsm            *ssm,
+                      FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  FpPrint *print = NULL;
+  FpFinger finger;
+
+  fpi_device_get_enroll_data (dev, &print);
+  finger = fp_print_get_finger (print);
+
+  guint16 subtype = validity_finger_to_subtype (finger);
+  guint16 user_dbid = self->enroll_user_dbid;
+
+  /* Build finger data from template + tid */
+  gsize finger_data_len;
+  guint8 *finger_data = validity_db_build_finger_data (
+    subtype,
+    self->enroll_template, self->enroll_template_len,
+    self->bulk_data, self->bulk_data_len,
+    &finger_data_len);
+
+  /* cmd 0x47: new_record(parent=user, type=0x0b, storage=3, data=finger_data)
+   * python-validity: type 0xb becomes 0x6 due to db_write_enable magic */
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_new_record (
+    user_dbid,
+    0x0b,  /* finger type: becomes 0x06 after db_write_enable */
+    self->enroll_storage_dbid,
+    finger_data, finger_data_len,
+    &cmd_len);
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+  g_free (finger_data);
+}
+
+static void
+enroll_create_finger_recv (FpiSsm            *ssm,
+                           FpiDeviceValidity *self)
+{
+  if (self->cmd_response_status != VCSFW_STATUS_OK)
+    {
+      fp_warn ("create finger failed: status=0x%04x",
+               self->cmd_response_status);
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+      return;
+    }
+
+  guint16 finger_dbid;
+  if (self->cmd_response_data &&
+      validity_db_parse_new_record_id (self->cmd_response_data,
+                                       self->cmd_response_len,
+                                       &finger_dbid))
+    fp_info ("Created finger record: dbid=%u", finger_dbid);
+
+  fpi_ssm_next_state (ssm);
+}
+
+static void
+enroll_final_cleanups (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+  g_free (cmd);
+}
+
+static void
+enroll_wait_finger_int (FpiSsm            *ssm,
+                        FpiDeviceValidity *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+
+  /* PY: usb.wait_int() after new_finger/cleanups — accept any interrupt */
+  FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
+
+  fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
+                                   VALIDITY_USB_INT_DATA_SIZE);
+  fpi_usb_transfer_submit (transfer, 5000,
+                           self->interrupt_cancellable,
+                           update_interrupt_cb, ssm);
+}
+
+static void
+enroll_led_on (FpiSsm            *ssm,
+               FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+}
+
+static void
+enroll_get_prg_status (FpiSsm            *ssm,
+                       FpiDeviceValidity *self)
+{
+  /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
+  const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+enroll_capture_stop (FpiSsm            *ssm,
+                     FpiDeviceValidity *self)
+{
+  /* cmd 0x04: capture stop/cleanup */
+  const guint8 cmd[] = { 0x04 };
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+}
+
+static void
+enroll_led_off (FpiSsm            *ssm,
+                FpiDeviceValidity *self)
+{
+  gsize cmd_len;
+  const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
+
+  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+}
+
 static void
 enroll_run_state (FpiSsm   *ssm,
                   FpDevice *dev)
@@ -301,21 +1228,7 @@ enroll_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case ENROLL_CLEANUP_STALE:
-      {
-        /* Close any stale enrollment session before starting fresh.
-         * Firmware may have leftover state from a previous session
-         * (e.g. if enrollment was interrupted). Send cmd 0x69 flag=0
-         * (enrollment_update_end) — errors are expected and ignored. */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
-        self->enroll_key = 0;
-        self->enroll_stage = 0;
-        self->scan_incomplete_count = 0;
-        g_clear_pointer (&self->enroll_template, g_free);
-        self->enroll_template_len = 0;
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_cleanup_stale (ssm, self);
       break;
 
     case ENROLL_CLEANUP_STALE_RECV:
@@ -324,117 +1237,35 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_PRE_GET_STORAGE:
-      {
-        /* Check for existing user records that would cause 0x0526 */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user_storage (
-          VALIDITY_STORAGE_NAME, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_pre_get_storage (ssm, self);
       break;
 
     case ENROLL_PRE_GET_STORAGE_RECV:
-      {
-        validity_user_storage_clear (&self->list_storage);
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK ||
-            !self->cmd_response_data ||
-            !validity_db_parse_user_storage (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &self->list_storage))
-          {
-            /* No storage or parse error — skip cleanup, go to enrollment */
-            fpi_ssm_jump_to_state (ssm, ENROLL_START);
-            return;
-          }
-
-        if (self->list_storage.user_count == 0)
-          {
-            fp_dbg ("No existing users — skipping pre-enrollment cleanup");
-            fpi_ssm_jump_to_state (ssm, ENROLL_START);
-            return;
-          }
-
-        fp_info ("Pre-enrollment cleanup: deleting %u existing user(s)",
-                 self->list_storage.user_count);
-        self->list_user_idx = 0;
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_pre_get_storage_recv (ssm, self);
       break;
 
     case ENROLL_PRE_DEL_USER:
-      {
-        if (self->list_user_idx >= self->list_storage.user_count)
-          {
-            fp_info ("Pre-enrollment cleanup done");
-            validity_user_storage_clear (&self->list_storage);
-            fpi_ssm_jump_to_state (ssm, ENROLL_START);
-            return;
-          }
-
-        guint16 user_dbid = self->list_storage.user_dbids[self->list_user_idx];
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_del_record (user_dbid, &cmd_len);
-        fp_info ("Deleting user record dbid=%u", user_dbid);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_pre_del_user (ssm, self);
       break;
 
     case ENROLL_PRE_DEL_USER_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("Pre-enrollment del_record(dbid=%u) failed: status=0x%04x",
-                   self->list_storage.user_dbids[self->list_user_idx],
-                   self->cmd_response_status);
-
-        self->list_user_idx++;
-        fpi_ssm_jump_to_state (ssm, ENROLL_PRE_DEL_USER);
-      }
+      enroll_pre_del_user_recv (ssm, self);
       break;
 
     case ENROLL_START:
-      {
-        /* cmd 0x69 flag=1: create enrollment session */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_create_enrollment (TRUE, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_start (ssm, self);
       break;
 
     case ENROLL_START_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("create_enrollment failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_start_recv (ssm, self);
       break;
 
     case ENROLL_LED_ON:
-      {
-        gsize cmd_len;
-        const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-      }
+      enroll_led_on (ssm, self);
       break;
 
     case ENROLL_LED_ON_RECV:
-      /* LED is on — signal that we need a finger.
-       * PY sends capture IMMEDIATELY after glow_start_scan(), no delay.
-       * The ENROLL finger detect (chunk 0x26) needs to see the transition
-       * from no-finger to finger-down to establish a proper baseline.
-       * A delay would mean the finger is already on the sensor. */
-      fpi_device_report_finger_status_changes (
-        dev, FP_FINGER_STATUS_NEEDED, FP_FINGER_STATUS_NONE);
-      fpi_ssm_next_state (ssm);
+      enroll_led_on_recv (ssm, self);
       break;
 
     case ENROLL_WAIT_FINGER_DELAY:
@@ -443,23 +1274,7 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_BUILD_CAPTURE:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_capture_build_cmd_02 (&self->capture,
-                                                     self->sensor.type_info,
-                                                     VALIDITY_CAPTURE_ENROLL,
-                                                     &cmd_len);
-        if (!cmd)
-          {
-            fp_warn ("Failed to build enroll capture command");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_build_capture (ssm, self);
       break;
 
     case ENROLL_CAPTURE_SEND:
@@ -468,19 +1283,7 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_CAPTURE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("Capture command failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Now wait for finger-down interrupt */
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_capture_recv (ssm, self);
       break;
 
     case ENROLL_WAIT_FINGER:
@@ -489,26 +1292,11 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_WAIT_SCAN_COMPLETE:
-      {
-        /* Wait for interrupt type 3 with scan_complete bit.
-         * Use 30-second timeout: enroll mode scans need proper finger contact. */
-        FpiUsbTransfer *transfer;
-        fpi_ssm_set_data (ssm, GINT_TO_POINTER (3), NULL);
-        transfer = fpi_usb_transfer_new (FP_DEVICE (self));
-        fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
-                                         VALIDITY_USB_INT_DATA_SIZE);
-        fpi_usb_transfer_submit (transfer, 30000,
-                                 self->interrupt_cancellable,
-                                 interrupt_cb, ssm);
-      }
+      enroll_wait_scan_complete (ssm, self);
       break;
 
     case ENROLL_GET_PRG_STATUS:
-      {
-        /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
-        const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      enroll_get_prg_status (ssm, self);
       break;
 
     case ENROLL_GET_PRG_STATUS_RECV:
@@ -517,266 +1305,79 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_CAPTURE_STOP:
-      {
-        /* cmd 0x04: capture stop/cleanup */
-        const guint8 cmd[] = { 0x04 };
-        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-      }
+      enroll_capture_stop (ssm, self);
       break;
 
     case ENROLL_CAPTURE_STOP_RECV:
-      /* PY: no glow_end after capture — LED stays on. */
-      if (self->scan_incomplete_count > 0)
-        /* Incomplete scan: retry after a brief delay.
-         * glow_start at the top of the loop will reinitialize.
-         * PY: in the except block, just retries the whole loop. */
-        fpi_ssm_jump_to_state_delayed (ssm, ENROLL_LED_ON, 3000);
-      else
-        /* Good scan — proceed to enrollment_update_start */
-        fpi_ssm_next_state (ssm);
+      enroll_capture_stop_recv (ssm, self);
       break;
 
     case ENROLL_UPDATE_START:
-      {
-        /* cmd 0x68: enrollment_update_start(key) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_enrollment_update_start (
-          self->enroll_key, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_update_start (ssm, self);
       break;
 
     case ENROLL_UPDATE_START_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("enrollment_update_start failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Response: new_key(4LE) */
-        if (self->cmd_response_data && self->cmd_response_len >= 4)
-          self->enroll_key = FP_READ_UINT32_LE (self->cmd_response_data);
-
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_update_start_recv (ssm, self);
       break;
 
     case ENROLL_WAIT_UPDATE_START_INT:
-      {
-        /* PY: usb.wait_int() inside enrollment_update_start() */
-        FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
-        fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
-                                         VALIDITY_USB_INT_DATA_SIZE);
-        fpi_usb_transfer_submit (transfer, 0,
-                                 self->interrupt_cancellable,
-                                 update_interrupt_cb, ssm);
-      }
+      enroll_wait_update_start_int (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE:
-      {
-        /* PY: write_enable() before 1st enrollment_update */
-        gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
-        vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
-      }
+      enroll_db_write_enable (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("db_write_enable (1st) failed: status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_db_write_enable_recv (ssm, self);
       break;
 
     case ENROLL_APPEND_IMAGE:
-      {
-        /* cmd 0x6B: enrollment_update with current template */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_enrollment_update (
-          self->enroll_template, self->enroll_template_len, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_append_image (ssm, self);
       break;
 
     case ENROLL_APPEND_IMAGE_RECV:
-      {
-        /* First enrollment_update call — just triggers firmware processing.
-         * Response is status=OK with len=0; no data to parse here.
-         * The actual result comes from the second call after the interrupt. */
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("enrollment_update (trigger) non-OK: status=0x%04x — skip to update_end",
-                     self->cmd_response_status);
-            /* Don't fail — firmware may be rejecting this iteration.
-             * Skip remaining enrollment_update states and go to UPDATE_END,
-             * which will proceed to LOOP_CHECK and retry or exit. */
-            fpi_ssm_jump_to_state (ssm, ENROLL_UPDATE_END);
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_append_image_recv (ssm, self);
       break;
 
     case ENROLL_CLEANUPS:
-      {
-        /* PY: call_cleanups() in finally block of enrollment_update (1st) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_cleanups (ssm, self);
       break;
 
     case ENROLL_CLEANUPS_RECV:
-      {
-        /* Status 0x0491 = nothing to commit, which is OK */
-        if (self->cmd_response_status != VCSFW_STATUS_OK &&
-            self->cmd_response_status != 0x0491)
-          fp_warn ("call_cleanups (1st) failed: status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_cleanups_recv (ssm, self);
       break;
 
     case ENROLL_WAIT_UPDATE_INT:
-      {
-        /* PY: usb.wait_int() — wait for firmware to finish processing
-         * the enrollment image before reading the result. */
-        FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
-        fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
-                                         VALIDITY_USB_INT_DATA_SIZE);
-        fpi_usb_transfer_submit (transfer, 0,
-                                 self->interrupt_cancellable,
-                                 update_interrupt_cb, ssm);
-      }
+      enroll_wait_update_int (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE_READ:
-      {
-        /* PY: write_enable() before 2nd enrollment_update */
-        gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
-        vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
-      }
+      enroll_db_write_enable_read (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE_READ_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("db_write_enable (2nd) failed: status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_db_write_enable_read_recv (ssm, self);
       break;
 
     case ENROLL_APPEND_IMAGE_READ:
-      {
-        /* Second cmd 0x6B: enrollment_update — reads the actual result
-         * with template/header/tid data. Same payload as the first call. */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_enrollment_update (
-          self->enroll_template, self->enroll_template_len, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_append_image_read (ssm, self);
       break;
 
     case ENROLL_APPEND_IMAGE_READ_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("enrollment_update (read) failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Parse the enrollment update response for template/header/tid */
-        if (self->cmd_response_data && self->cmd_response_len > 0)
-          {
-            EnrollmentUpdateResult result;
-
-            fp_info ("enrollment_update read response: len=%zu",
-                     self->cmd_response_len);
-
-            if (parse_enrollment_update_response (self->cmd_response_data,
-                                                  self->cmd_response_len,
-                                                  &result))
-              {
-                /* Update template for next iteration */
-                g_clear_pointer (&self->enroll_template, g_free);
-                if (result.template_data)
-                  {
-                    self->enroll_template = g_steal_pointer (&result.template_data);
-                    self->enroll_template_len = result.template_len;
-                    fp_info ("  template: %zu bytes", self->enroll_template_len);
-                  }
-
-                if (result.header)
-                  fp_info ("  header: %zu bytes", result.header_len);
-
-                /* If tid is present, enrollment is complete */
-                if (result.tid)
-                  {
-                    fp_info ("  tid: %zu bytes — enrollment complete!",
-                             result.tid_len);
-                    g_clear_pointer (&self->bulk_data, g_free);
-                    self->bulk_data = g_steal_pointer (&result.tid);
-                    self->bulk_data_len = result.tid_len;
-                  }
-
-                enrollment_update_result_clear (&result);
-              }
-          }
-        else
-          {
-            fp_info ("enrollment_update read response: EMPTY (len=0)");
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_append_image_read_recv (ssm, self);
       break;
 
     case ENROLL_CLEANUPS_READ:
-      {
-        /* PY: call_cleanups() in finally block of enrollment_update (2nd) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_cleanups_read (ssm, self);
       break;
 
     case ENROLL_CLEANUPS_READ_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK &&
-            self->cmd_response_status != 0x0491)
-          fp_warn ("call_cleanups (2nd) failed: status=0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_cleanups_read_recv (ssm, self);
       break;
 
     case ENROLL_UPDATE_END:
-      {
-        /* PY: enrollment_update_end() → pack('<BL', 0x69, 0)
-         * Same as create_enrollment(FALSE) — signals end of this iteration's
-         * update cycle. Called in PY's finally block for each iteration. */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_update_end (ssm, self);
       break;
 
     case ENROLL_UPDATE_END_RECV:
@@ -784,281 +1385,69 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_LOOP_CHECK:
-      {
-        self->enroll_stage++;
-
-        /* Report progress (capped at nr_enroll_stages for the UI) */
-        if (self->enroll_stage <= VALIDITY_ENROLL_STAGES)
-          fpi_device_enroll_progress (dev, self->enroll_stage, NULL, NULL);
-
-        fp_info ("Enrollment stage %u/%u", self->enroll_stage,
-                 VALIDITY_ENROLL_STAGES);
-
-        /* If we have a TID, enrollment is complete.
-         * PY calls enrollment_update_end twice: once in the finally
-         * block (ENROLL_UPDATE_END) and once more after the loop. */
-        if (self->bulk_data && self->bulk_data_len > 0)
-          {
-            fpi_ssm_jump_to_state (ssm, ENROLL_UPDATE_END2);
-            return;
-          }
-
-        /* PY loops indefinitely until TID appears.  Use a generous
-         * upper bound to avoid an infinite loop on broken firmware. */
-        if (self->enroll_stage >= 30)
-          {
-            fp_warn ("Enrollment did not complete within %u stages",
-                     self->enroll_stage);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        /* Loop back for next stage */
-        fpi_ssm_jump_to_state (ssm, ENROLL_LED_ON);
-      }
+      enroll_loop_check (ssm, self);
       break;
 
     case ENROLL_UPDATE_END2:
-      {
-        /* PY: second enrollment_update_end() after the loop.
-         * Same command: pack('<BL', 0x69, 0) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_create_enrollment (FALSE, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_update_end2 (ssm, self);
       break;
 
     case ENROLL_UPDATE_END2_RECV:
-      {
-        /* Ignore status — PY doesn't check it for the second call either */
-        fpi_ssm_next_state (ssm);
-      }
+      /* Ignore status — PY doesn't check it for the second call either */
+      fpi_ssm_next_state (ssm);
       break;
 
     case ENROLL_GET_STORAGE:
-      {
-        /* Discover the StgWindsor storage dbid — PY uses
-         * db.get_user_storage(name='StgWindsor').dbid for all record ops. */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_get_user_storage (
-          VALIDITY_STORAGE_NAME, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_get_storage (ssm, self);
       break;
 
     case ENROLL_GET_STORAGE_RECV:
-      {
-        /* PY: parse_user_storage returns None on 0x04b3 (not found).
-         * init_db then creates the storage. We handle both cases. */
-        if (self->cmd_response_status == 0x04b3)
-          {
-            fp_info ("StgWindsor storage not found — creating it");
-            fpi_ssm_next_state (ssm); /* → ENROLL_INIT_STORAGE_WE */
-            return;
-          }
-
-        ValidityUserStorage stg = { 0 };
-
-        if (self->cmd_response_status != VCSFW_STATUS_OK ||
-            !self->cmd_response_data ||
-            !validity_db_parse_user_storage (self->cmd_response_data,
-                                             self->cmd_response_len, &stg))
-          {
-            fp_warn ("get_user_storage failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        self->enroll_storage_dbid = stg.dbid;
-        fp_info ("Storage dbid: %u", stg.dbid);
-        validity_user_storage_clear (&stg);
-        /* Skip storage creation states — jump to DB_WRITE_ENABLE2 */
-        fpi_ssm_jump_to_state (ssm, ENROLL_DB_WRITE_ENABLE2);
-      }
+      enroll_get_storage_recv (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_WE:
-      {
-        /* PY: db.new_user_storate() → new_record(1, 4, 3, 'StgWindsor\0')
-         * First: db_write_enable */
-        gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
-        vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
-      }
+      enroll_init_storage_we (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_WE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          fp_warn ("db_write_enable (init_storage) failed: 0x%04x",
-                   self->cmd_response_status);
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_init_storage_we_recv (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_CREATE:
-      {
-        /* PY: db.new_record(1, 4, 3, b'StgWindsor\0')
-         * parent=1 (root), type=4 (storage), storage=3, data=name */
-        const gchar *name = VALIDITY_STORAGE_NAME;
-        gsize name_len = strlen (name) + 1; /* include NUL */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_new_record (
-          1, 4, 3, (const guint8 *) name, name_len, &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_init_storage_create (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_CREATE_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("create storage failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fp_info ("StgWindsor storage created successfully");
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_init_storage_create_recv (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_CLEAN:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_init_storage_clean (ssm, self);
       break;
 
     case ENROLL_INIT_STORAGE_CLEAN_RECV:
-      {
-        /* Now retry get_user_storage to get the dbid */
-        fpi_ssm_jump_to_state (ssm, ENROLL_GET_STORAGE);
-      }
+      /* Now retry get_user_storage to get the dbid */
+      fpi_ssm_jump_to_state (ssm, ENROLL_GET_STORAGE);
       break;
 
     case ENROLL_DB_WRITE_ENABLE2:
-      {
-        /* Enable DB writes for storing the finger record */
-        gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
-        vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
-      }
+      enroll_db_write_enable2 (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE2_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("db_write_enable for finger creation failed: 0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Proceed to create a new user record with a UUID identity.
-         * python-validity: usr = db.new_user(identity) */
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_db_write_enable2_recv (ssm, self);
       break;
 
     case ENROLL_CREATE_USER:
-      {
-        /* Create user with UUID identity via cmd 0x47 (new_record).
-         * python-validity: usr = db.new_user(identity)
-         * → new_record(stg.dbid, 5, stg.dbid, identity_to_bytes(identity))
-         *
-         * We generate a UUID for the user identity. */
-
-        FpPrint *print = NULL;
-        g_autofree guint8 *identity = NULL;
-        gsize identity_len;
-
-        fpi_device_get_enroll_data (dev, &print);
-
-        /* Generate a UUID string for this enrollment.
-         * Use g_uuid_string_random() for a unique per-enrollment identity. */
-        g_autofree gchar *user_id = g_uuid_string_random ();
-
-        identity = validity_db_build_identity (user_id, &identity_len);
-        if (!identity)
-          {
-            fp_warn ("Failed to build identity for user '%s'", user_id);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_GENERAL));
-            return;
-          }
-
-        /* Store user_id in print for later retrieval (e.g. delete) */
-        GVariant *data = g_variant_new_string (user_id);
-        g_object_set_data_full (G_OBJECT (print), "validity-user-id",
-                                g_variant_ref_sink (data),
-                                (GDestroyNotify) g_variant_unref);
-
-        /* cmd 0x47: new_record(parent=storage_dbid, type=5=user, storage=storage_dbid, data=identity) */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_new_record (
-          self->enroll_storage_dbid,
-          VALIDITY_DB_RECORD_TYPE_USER,
-          self->enroll_storage_dbid,
-          identity, identity_len,
-          &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_create_user (ssm, self);
       break;
 
     case ENROLL_CREATE_USER_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("create user failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        /* Parse the new user record ID — stash for finger creation */
-        guint16 user_dbid;
-        if (self->cmd_response_data &&
-            validity_db_parse_new_record_id (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &user_dbid))
-          {
-            fp_info ("Created user record: dbid=%u", user_dbid);
-            self->enroll_user_dbid = user_dbid;
-          }
-        else
-          {
-            fp_warn ("Failed to parse new user record ID");
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_create_user_recv (ssm, self);
       break;
 
     case ENROLL_CREATE_USER_CLEANUPS:
-      {
-        /* PY: new_record always calls call_cleanups in finally block */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_create_user_cleanups (ssm, self);
       break;
 
     case ENROLL_CREATE_USER_CLEANUPS_RECV:
@@ -1066,91 +1455,23 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_DB_WRITE_ENABLE3:
-      {
-        /* PY: new_record calls db_write_enable before each cmd 0x47 */
-        gsize blob_len;
-        const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
-        vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
-      }
+      enroll_db_write_enable3 (ssm, self);
       break;
 
     case ENROLL_DB_WRITE_ENABLE3_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("db_write_enable3 failed: 0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_db_write_enable3_recv (ssm, self);
       break;
 
     case ENROLL_CREATE_FINGER:
-      {
-        FpPrint *print = NULL;
-        FpFinger finger;
-
-        fpi_device_get_enroll_data (dev, &print);
-        finger = fp_print_get_finger (print);
-
-        guint16 subtype = validity_finger_to_subtype (finger);
-        guint16 user_dbid = self->enroll_user_dbid;
-
-        /* Build finger data from template + tid */
-        gsize finger_data_len;
-        guint8 *finger_data = validity_db_build_finger_data (
-          subtype,
-          self->enroll_template, self->enroll_template_len,
-          self->bulk_data, self->bulk_data_len,
-          &finger_data_len);
-
-        /* cmd 0x47: new_record(parent=user, type=0x0b, storage=3, data=finger_data)
-         * python-validity: type 0xb becomes 0x6 due to db_write_enable magic */
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_new_record (
-          user_dbid,
-          0x0b,  /* finger type: becomes 0x06 after db_write_enable */
-          self->enroll_storage_dbid,
-          finger_data, finger_data_len,
-          &cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-        g_free (finger_data);
-      }
+      enroll_create_finger (ssm, self);
       break;
 
     case ENROLL_CREATE_FINGER_RECV:
-      {
-        if (self->cmd_response_status != VCSFW_STATUS_OK)
-          {
-            fp_warn ("create finger failed: status=0x%04x",
-                     self->cmd_response_status);
-            fpi_ssm_mark_failed (ssm,
-                                 fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-            return;
-          }
-
-        guint16 finger_dbid;
-        if (self->cmd_response_data &&
-            validity_db_parse_new_record_id (self->cmd_response_data,
-                                             self->cmd_response_len,
-                                             &finger_dbid))
-          fp_info ("Created finger record: dbid=%u", finger_dbid);
-
-        fpi_ssm_next_state (ssm);
-      }
+      enroll_create_finger_recv (ssm, self);
       break;
 
     case ENROLL_FINAL_CLEANUPS:
-      {
-        gsize cmd_len;
-        guint8 *cmd = validity_db_build_cmd_call_cleanups (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-        g_free (cmd);
-      }
+      enroll_final_cleanups (ssm, self);
       break;
 
     case ENROLL_FINAL_CLEANUPS_RECV:
@@ -1158,23 +1479,11 @@ enroll_run_state (FpiSsm   *ssm,
       break;
 
     case ENROLL_WAIT_FINGER_INT:
-      {
-        /* PY: usb.wait_int() after new_finger/cleanups — accept any interrupt */
-        FpiUsbTransfer *transfer = fpi_usb_transfer_new (dev);
-        fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
-                                         VALIDITY_USB_INT_DATA_SIZE);
-        fpi_usb_transfer_submit (transfer, 5000,
-                                 self->interrupt_cancellable,
-                                 update_interrupt_cb, ssm);
-      }
+      enroll_wait_finger_int (ssm, self);
       break;
 
     case ENROLL_LED_OFF:
-      {
-        gsize cmd_len;
-        const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
-        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-      }
+      enroll_led_off (ssm, self);
       break;
 
     case ENROLL_LED_OFF_RECV:
