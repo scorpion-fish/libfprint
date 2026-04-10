@@ -322,136 +322,20 @@ foreach test_name: unit_tests
     )
 endforeach
 
-# Validity TLS unit tests (needs driver library + OpenSSL)
+# Validity unit tests (needs driver library + OpenSSL)
 if 'validity' in supported_drivers
     openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
     if openssl_dep.found()
-        validity_tls_test = executable('test-validity-tls',
-            sources: 'test-validity-tls.c',
+        validity_test = executable('test-validity',
+            sources: 'test-validity.c',
             dependencies: [ libfprint_private_dep, openssl_dep ],
             c_args: common_cflags,
             link_with: libfprint_drivers,
+            link_whole: test_utils,
             install: false,
         )
-        test('validity-tls',
-            validity_tls_test,
-            suite: ['unit-tests'],
-            env: envs,
-        )
-    endif
-
-    # Validity fwext unit tests (no OpenSSL needed)
-    validity_fwext_test = executable('test-validity-fwext',
-        sources: 'test-validity-fwext.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        install: false,
-    )
-    test('validity-fwext',
-        validity_fwext_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity sensor identification unit tests (no OpenSSL needed)
-    validity_sensor_test = executable('test-validity-sensor',
-        sources: 'test-validity-sensor.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        install: false,
-    )
-    test('validity-sensor',
-        validity_sensor_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity capture infrastructure unit tests (needs OpenSSL for clean slate)
-    if openssl_dep.found()
-        validity_capture_test = executable('test-validity-capture',
-            sources: 'test-validity-capture.c',
-            dependencies: [ libfprint_private_dep, openssl_dep ],
-            c_args: common_cflags,
-            link_with: libfprint_drivers,
-            install: false,
-        )
-        test('validity-capture',
-            validity_capture_test,
-            suite: ['unit-tests'],
-            env: envs,
-        )
-    endif
-
-    # Validity DB operations unit tests
-    validity_db_test = executable('test-validity-db',
-        sources: 'test-validity-db.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        install: false,
-    )
-    test('validity-db',
-        validity_db_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity verify/identify/delete/clear regression tests
-    validity_verify_test = executable('test-validity-verify',
-        sources: 'test-validity-verify.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        link_whole: test_utils,
-        install: false,
-    )
-    test('validity-verify',
-        validity_verify_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity enrollment response parsing unit tests
-    validity_enroll_test = executable('test-validity-enroll',
-        sources: 'test-validity-enroll.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        install: false,
-    )
-    test('validity-enroll',
-        validity_enroll_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity HAL unit tests
-    validity_hal_test = executable('test-validity-hal',
-        sources: 'test-validity-hal.c',
-        dependencies: [ libfprint_private_dep ],
-        c_args: common_cflags,
-        link_with: libfprint_drivers,
-        install: false,
-    )
-    test('validity-hal',
-        validity_hal_test,
-        suite: ['unit-tests'],
-        env: envs,
-    )
-
-    # Validity pairing unit tests
-    if openssl_dep.found()
-        validity_pair_test = executable('test-validity-pair',
-            sources: 'test-validity-pair.c',
-            dependencies: [ libfprint_private_dep, openssl_dep ],
-            c_args: common_cflags,
-            link_with: libfprint_drivers,
-            install: false,
-        )
-        test('validity-pair',
-            validity_pair_test,
+        test('validity',
+            validity_test,
             suite: ['unit-tests'],
             env: envs,
         )
