@@ -1553,12 +1553,50 @@ enroll_ssm_done (FpiSsm   *ssm,
   fpi_device_enroll_complete (dev, g_object_ref (print), NULL);
 }
 
+/* ================================================================
+ * Emulation mode: virtual enroll
+ * ================================================================ */
+
+static void
+emulation_enroll (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+  FpPrint *print = NULL;
+
+  fpi_device_get_enroll_data (device, &print);
+
+  fpi_print_set_type (print, FPI_PRINT_RAW);
+  fpi_print_set_device_stored (print, TRUE);
+
+  /* Store serialisable data so the print survives serialisation */
+  g_autofree gchar *user_id = fpi_print_generate_user_id (print);
+  GVariant *data = g_variant_new_string (user_id);
+
+  g_object_set (print, "fpi-data", data, NULL);
+
+  /* Simulate progress for each enroll stage */
+  for (int i = 0; i < VALIDITY_ENROLL_STAGES - 1; i++)
+    fpi_device_enroll_progress (device, i, NULL, NULL);
+
+  /* Store in emulation memory */
+  g_ptr_array_add (self->emulation_prints, g_object_ref (print));
+
+  fpi_device_enroll_complete (device, g_object_ref (print), NULL);
+}
+
 void
 validity_enroll (FpDevice *device)
 {
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
   FpiSsm *ssm;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_enroll (device);
+      return;
+    }
 
   ssm = fpi_ssm_new (device, enroll_run_state, ENROLL_NUM_STATES);
   fpi_ssm_start (ssm, enroll_ssm_done);

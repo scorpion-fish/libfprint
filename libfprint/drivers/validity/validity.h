@@ -303,6 +303,9 @@ struct _FpiDeviceValidity
   /* Bulk data buffer (EP 0x82 reads during capture/calibration) */
   guint8 *bulk_data;
   gsize   bulk_data_len;
+
+  /* Emulation mode: in-memory print storage (element-type FpPrint) */
+  GPtrArray *emulation_prints;
 };
 
 /* Enrollment SSM (validity_enroll.c) */

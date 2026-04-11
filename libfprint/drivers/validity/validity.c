@@ -1217,6 +1217,10 @@ dev_open (FpDevice *device)
   validity_sensor_state_init (&self->sensor);
   validity_capture_state_init (&self->capture);
 
+  /* Emulation mode: in-memory print store for virtual sensor */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    self->emulation_prints = g_ptr_array_new_with_free_func (g_object_unref);
+
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (device), 0, 0, &error))
     {
       fpi_device_open_complete (device, error);
@@ -1254,6 +1258,8 @@ dev_close (FpDevice *device)
   validity_sensor_state_clear (&self->sensor);
   validity_pair_state_free (&self->pair_state);
   validity_tls_free (&self->tls);
+
+  g_clear_pointer (&self->emulation_prints, g_ptr_array_unref);
 
   g_clear_object (&self->interrupt_cancellable);
 

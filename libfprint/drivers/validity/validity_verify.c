@@ -643,6 +643,88 @@ verify_ssm_done (FpiSsm   *ssm,
   self->bulk_data_len = 0;
 }
 
+/* ================================================================
+ * Emulation mode: virtual verify / identify / list / delete / clear
+ * ================================================================ */
+
+static void
+emulation_verify (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+
+  if (self->emulation_prints->len > 0)
+    fpi_device_verify_report (device, FPI_MATCH_SUCCESS, NULL, NULL);
+  else
+    fpi_device_verify_report (device, FPI_MATCH_FAIL, NULL, NULL);
+
+  fpi_device_verify_complete (device, NULL);
+}
+
+static void
+emulation_identify (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+  GPtrArray *gallery = NULL;
+
+  fpi_device_get_identify_data (device, &gallery);
+
+  if (self->emulation_prints->len > 0 && gallery && gallery->len > 0)
+    fpi_device_identify_report (device,
+                                g_ptr_array_index (gallery, 0),
+                                g_ptr_array_index (self->emulation_prints, 0),
+                                NULL);
+  else
+    fpi_device_identify_report (device, NULL, NULL, NULL);
+
+  fpi_device_identify_complete (device, NULL);
+}
+
+static void
+emulation_list (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+  GPtrArray *prints = g_ptr_array_new_with_free_func (g_object_unref);
+
+  for (guint i = 0; i < self->emulation_prints->len; i++)
+    g_ptr_array_add (prints,
+                     g_object_ref (g_ptr_array_index (self->emulation_prints, i)));
+
+  fpi_device_list_complete (device, prints, NULL);
+}
+
+static void
+emulation_delete (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+  FpPrint *print = NULL;
+
+  fpi_device_get_delete_data (device, &print);
+
+  FpFinger target_finger = fp_print_get_finger (print);
+
+  for (guint i = 0; i < self->emulation_prints->len; i++)
+    {
+      FpPrint *stored = g_ptr_array_index (self->emulation_prints, i);
+
+      if (fp_print_get_finger (stored) == target_finger)
+        {
+          g_ptr_array_remove_index (self->emulation_prints, i);
+          break;
+        }
+    }
+
+  fpi_device_delete_complete (device, NULL);
+}
+
+static void
+emulation_clear_storage (FpDevice *device)
+{
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
+
+  g_ptr_array_set_size (self->emulation_prints, 0);
+  fpi_device_clear_storage_complete (device, NULL);
+}
+
 void
 validity_verify (FpDevice *device)
 {
@@ -650,6 +732,12 @@ validity_verify (FpDevice *device)
   FpiSsm *ssm;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_verify (device);
+      return;
+    }
 
   self->identify_mode = FALSE;
 
@@ -664,6 +752,12 @@ validity_identify (FpDevice *device)
   FpiSsm *ssm;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_identify (device);
+      return;
+    }
 
   self->identify_mode = TRUE;
 
@@ -837,10 +931,17 @@ list_ssm_done (FpiSsm   *ssm,
 void
 validity_list (FpDevice *device)
 {
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
   FpiSsm *ssm;
   GPtrArray *prints_array;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_list (device);
+      return;
+    }
 
   prints_array = g_ptr_array_new_with_free_func (g_object_unref);
 
@@ -1048,9 +1149,16 @@ delete_ssm_done (FpiSsm   *ssm,
 void
 validity_delete (FpDevice *device)
 {
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
   FpiSsm *ssm;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_delete (device);
+      return;
+    }
 
   ssm = fpi_ssm_new (device, delete_run_state, DELETE_NUM_STATES);
   fpi_ssm_start (ssm, delete_ssm_done);
@@ -1173,9 +1281,16 @@ clear_ssm_done (FpiSsm   *ssm,
 void
 validity_clear_storage (FpDevice *device)
 {
+  FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (device);
   FpiSsm *ssm;
 
   G_DEBUG_HERE ();
+
+  if (self->emulation_prints)
+    {
+      emulation_clear_storage (device);
+      return;
+    }
 
   ssm = fpi_ssm_new (device, clear_run_state, CLEAR_NUM_STATES);
   fpi_ssm_start (ssm, clear_ssm_done);
