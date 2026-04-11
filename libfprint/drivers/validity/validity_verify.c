@@ -669,16 +669,12 @@ emulation_identify (FpDevice *device)
   fpi_device_get_identify_data (device, &gallery);
 
   if (self->emulation_prints->len > 0 && gallery && gallery->len > 0)
-    {
-      fpi_device_identify_report (device,
-                                  g_ptr_array_index (gallery, 0),
-                                  g_ptr_array_index (self->emulation_prints, 0),
-                                  NULL);
-    }
+    fpi_device_identify_report (device,
+                                g_ptr_array_index (gallery, 0),
+                                g_ptr_array_index (self->emulation_prints, 0),
+                                NULL);
   else
-    {
-      fpi_device_identify_report (device, NULL, NULL, NULL);
-    }
+    fpi_device_identify_report (device, NULL, NULL, NULL);
 
   fpi_device_identify_complete (device, NULL);
 }
