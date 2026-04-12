@@ -527,17 +527,17 @@ open_load_data (FpiSsm            *ssm,
 
   /* Populate TLS state key pointers from common data store */
   self->tls.password = validity_data_get_bytes (&self->common_data,
-                                                 VALIDITY_DATA_TLS_PASSWORD,
-                                                 &self->tls.password_len);
+                                                VALIDITY_DATA_TLS_PASSWORD,
+                                                &self->tls.password_len);
   self->tls.gwk_sign = validity_data_get_bytes (&self->common_data,
-                                                  VALIDITY_DATA_GWK_SIGN,
-                                                  &self->tls.gwk_sign_len);
+                                                VALIDITY_DATA_GWK_SIGN,
+                                                &self->tls.gwk_sign_len);
   self->tls.fw_pubkey_x = validity_data_get_bytes (&self->common_data,
-                                                     VALIDITY_DATA_FW_PUBKEY_X,
-                                                     &self->tls.fw_pubkey_x_len);
+                                                   VALIDITY_DATA_FW_PUBKEY_X,
+                                                   &self->tls.fw_pubkey_x_len);
   self->tls.fw_pubkey_y = validity_data_get_bytes (&self->common_data,
-                                                     VALIDITY_DATA_FW_PUBKEY_Y,
-                                                     &self->tls.fw_pubkey_y_len);
+                                                   VALIDITY_DATA_FW_PUBKEY_Y,
+                                                   &self->tls.fw_pubkey_y_len);
 
   fp_info ("Loaded external data files for %04x:%04x", desc->vid, desc->pid);
   fpi_ssm_next_state (ssm);

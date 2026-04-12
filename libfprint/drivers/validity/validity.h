@@ -251,8 +251,8 @@ struct _FpiDeviceValidity
   GCancellable       *interrupt_cancellable;
 
   /* Runtime data files loaded from libfprint-validity-data package */
-  ValidityDataStore   device_data;
-  ValidityDataStore   common_data;
+  ValidityDataStore device_data;
+  ValidityDataStore common_data;
 
   /* TLS session state */
   ValidityTlsState tls;

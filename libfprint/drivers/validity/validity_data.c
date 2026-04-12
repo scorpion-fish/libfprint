@@ -54,7 +54,8 @@ static const gchar *device_blob_filenames[] = {
 };
 
 /* Common data filename mapping (indexed by tag) */
-static const struct {
+static const struct
+{
   ValidityDataTag tag;
   const gchar    *filename;
 } common_file_map[] = {
@@ -79,6 +80,7 @@ verify_hmac (const guint8 *data,
   guint8 computed[32];
 
   GHmac *hmac = g_hmac_new (G_CHECKSUM_SHA256, hmac_key, sizeof (hmac_key));
+
   g_hmac_update (hmac, data, data_len);
 
   gsize digest_len = sizeof (computed);

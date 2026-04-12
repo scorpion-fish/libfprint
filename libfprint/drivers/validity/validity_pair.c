@@ -860,9 +860,9 @@ pair_partition_flash_send (FpiSsm            *ssm,
   const guint8 *ca_cert_data;
 
   /* Select partition signature based on PID */
-  ValidityDataTag sig_tag = (ps->dev_desc->pid == 0x0090)
-    ? VALIDITY_DATA_PARTITION_SIG_0090
-    : VALIDITY_DATA_PARTITION_SIG_STANDARD;
+  ValidityDataTag sig_tag = (ps->dev_desc->pid == 0x0090) ?
+                            VALIDITY_DATA_PARTITION_SIG_0090 :
+                            VALIDITY_DATA_PARTITION_SIG_STANDARD;
 
   partition_sig_data = validity_data_get_bytes (&self->common_data,
                                                 sig_tag, &partition_sig_len);
@@ -1209,8 +1209,8 @@ pair_erase_dbe_send (FpiSsm            *ssm,
 
   gsize dbe_len;
   const guint8 *dbe_data = validity_data_get_bytes (&self->device_data,
-                                                     VALIDITY_DATA_DB_WRITE_ENABLE,
-                                                     &dbe_len);
+                                                    VALIDITY_DATA_DB_WRITE_ENABLE,
+                                                    &dbe_len);
   if (!dbe_data || dbe_len == 0)
     {
       fpi_ssm_mark_failed (ssm,
@@ -1286,8 +1286,9 @@ pair_write_dbe_send (FpiSsm            *ssm,
   /* db_write_enable before write_flash */
   gsize dbe_len;
   const guint8 *dbe_data = validity_data_get_bytes (&self->device_data,
-                                                     VALIDITY_DATA_DB_WRITE_ENABLE,
-                                                     &dbe_len);
+                                                    VALIDITY_DATA_DB_WRITE_ENABLE,
+                                                    &dbe_len);
+
   if (!dbe_data || dbe_len == 0)
     {
       fp_warn ("No db_write_enable data for pairing");
@@ -1307,8 +1308,8 @@ pair_write_flash_send (FpiSsm            *ssm,
   /* Build TLS flash image */
   gsize ca_len;
   const guint8 *ca_data = validity_data_get_bytes (&self->common_data,
-                                                    VALIDITY_DATA_CA_PUBKEY,
-                                                    &ca_len);
+                                                   VALIDITY_DATA_CA_PUBKEY,
+                                                   &ca_len);
   gsize flash_len;
   g_autofree guint8 *flash_data =
     validity_pair_build_tls_flash (ps, ca_data, ca_len, &flash_len);
