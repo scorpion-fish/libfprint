@@ -35,39 +35,6 @@
 #include <string.h>
 
 /* ================================================================
- * Hardcoded keys (from python-validity, MIT license)
- * ================================================================ */
-
-static const guint8 password_hardcoded[32] = {
-  0x71, 0x7c, 0xd7, 0x2d, 0x09, 0x62, 0xbc, 0x4a,
-  0x28, 0x46, 0x13, 0x8d, 0xbb, 0x2c, 0x24, 0x19,
-  0x25, 0x12, 0xa7, 0x64, 0x07, 0x06, 0x5f, 0x38,
-  0x38, 0x46, 0x13, 0x9d, 0x4b, 0xec, 0x20, 0x33
-};
-
-static const guint8 gwk_sign_hardcoded[32] = {
-  0x3a, 0x4c, 0x76, 0xb7, 0x6a, 0x97, 0x98, 0x1d,
-  0x12, 0x74, 0x24, 0x7e, 0x16, 0x66, 0x10, 0xe7,
-  0x7f, 0x4d, 0x9c, 0x9d, 0x07, 0xd3, 0xc7, 0x28,
-  0xe5, 0x32, 0x91, 0x6b, 0xdd, 0x28, 0xb4, 0x54
-};
-
-/* Hardcoded firmware ECDSA public key for ECDH blob verification */
-static const guint8 fw_pubkey_x[32] = {
-  0xd3, 0xa8, 0xf6, 0x69, 0xdf, 0x1f, 0x67, 0x43,
-  0xa7, 0x92, 0x12, 0x0d, 0x31, 0xbe, 0xa0, 0xd0,
-  0xd7, 0x30, 0x3a, 0x7f, 0x4d, 0x89, 0xa6, 0x65,
-  0x06, 0xce, 0x16, 0x4e, 0x3b, 0x65, 0x27, 0xf7
-};
-
-static const guint8 fw_pubkey_y[32] = {
-  0x94, 0xca, 0xa6, 0x21, 0x47, 0xa8, 0x61, 0xf7,
-  0x8d, 0x94, 0x93, 0x23, 0x8b, 0xc5, 0x43, 0x62,
-  0x88, 0x7a, 0xd0, 0xf4, 0xd5, 0x8b, 0xef, 0x6e,
-  0x0d, 0xc5, 0xbe, 0xb6, 0xf8, 0x38, 0x55, 0xa8
-};
-
-/* ================================================================
  * TLS PRF (P_SHA256) — Standard TLS 1.2 PRF with HMAC-SHA256
  * ================================================================ */
 
@@ -209,14 +176,14 @@ validity_tls_derive_psk (ValidityTlsState *tls)
   g_autofree guint8 *seed = g_malloc (seed_len);
   memcpy (seed, "GWK", 3);
   memcpy (seed + 3, hw_key, hw_key_len);
-  validity_tls_prf (password_hardcoded, 32, seed, seed_len,
+  validity_tls_prf (tls->password, tls->password_len, seed, seed_len,
                     tls->psk_encryption_key, 32);
 
   /* psk_validation_key = PRF(psk_encryption_key, "GWK_SIGN" || gwk_sign, 0x20) */
-  gsize seed2_len = 8 + 32;
+  gsize seed2_len = 8 + tls->gwk_sign_len;
   g_autofree guint8 *seed2 = g_malloc (seed2_len);
   memcpy (seed2, "GWK_SIGN", 8);
-  memcpy (seed2 + 8, gwk_sign_hardcoded, 32);
+  memcpy (seed2 + 8, tls->gwk_sign, tls->gwk_sign_len);
   validity_tls_prf (tls->psk_encryption_key, 32, seed2, seed2_len,
                     tls->psk_validation_key, 32);
 
@@ -820,7 +787,7 @@ handle_ecdh_block (ValidityTlsState *tls,
     }
 
   /* Create firmware verification public key */
-  EVP_PKEY *fw_pubkey = ec_pubkey_from_coords (fw_pubkey_x, fw_pubkey_y);
+  EVP_PKEY *fw_pubkey = ec_pubkey_from_coords (tls->fw_pubkey_x, tls->fw_pubkey_y);
   if (!fw_pubkey)
     {
       EVP_PKEY_free (ecdh_pubkey);
@@ -829,7 +796,7 @@ handle_ecdh_block (ValidityTlsState *tls,
       return FALSE;
     }
 
-  /* Note: fw_pubkey_x/y are stored as little-endian, like ECDH blob coords */
+  /* Note: fw_pubkey_x/y are loaded at runtime from data files (little-endian coords) */
 
   /* Verify: fwpub.verify(signature, key_blob, ECDSA(SHA256)) */
   EVP_MD_CTX *md_ctx = EVP_MD_CTX_new ();

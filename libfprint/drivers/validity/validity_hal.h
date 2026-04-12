@@ -43,37 +43,23 @@ typedef struct
   guint32 size;
 } ValidityPartition;
 
-/* Per-device flash layout with partition table and RSA signature */
+/* Per-device flash layout with partition table.
+ * The RSA partition signature is now loaded at runtime from external
+ * data files (validity_data.c) instead of being compiled in. */
 typedef struct
 {
   const ValidityPartition *partitions;
   gsize                    num_partitions;
-  const guint8            *partition_sig;
-  gsize                    partition_sig_len;
 } ValidityFlashLayout;
 
-/* Per-device encrypted blobs and flash layout.
- * Some blobs may be NULL/0 if not available for the device. */
+/* Per-device flash layout descriptor.
+ * Blob data has been moved to external .bin files loaded at runtime
+ * by validity_data.c. This struct retains only hardware identity
+ * and flash partition layout. */
 typedef struct
 {
   guint16 vid;
   guint16 pid;
-
-  /* init_hardcoded — sent during USB init (cmd prefix) */
-  const guint8 *init_hardcoded;
-  gsize         init_hardcoded_len;
-
-  /* init_hardcoded_clean_slate — clean calibration variant */
-  const guint8 *init_clean_slate;
-  gsize         init_clean_slate_len;
-
-  /* reset_blob — sent before pairing to reset device state */
-  const guint8 *reset_blob;
-  gsize         reset_blob_len;
-
-  /* db_write_enable — sent before database writes */
-  const guint8 *db_write_enable;
-  gsize         db_write_enable_len;
 
   /* Flash partition layout for this device variant */
   const ValidityFlashLayout *flash_layout;

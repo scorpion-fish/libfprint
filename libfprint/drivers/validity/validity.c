@@ -23,6 +23,7 @@
 #include "drivers_api.h"
 #include "fpi-byte-reader.h"
 #include "validity.h"
+#include "validity_data.h"
 #include "validity_fwext.h"
 #include "validity_pair.h"
 #include "validity_tls.h"
@@ -178,6 +179,7 @@ typedef enum {
   OPEN_RECV_CMD19,
   OPEN_SEND_GET_FW_INFO,
   OPEN_RECV_GET_FW_INFO,
+  OPEN_LOAD_DATA,
   OPEN_SEND_INIT_HARDCODED,
   OPEN_RECV_INIT_HARDCODED,
   OPEN_SEND_INIT_CLEAN_SLATE,
@@ -482,21 +484,73 @@ open_recv_get_fw_info (FpiSsm            *ssm,
 }
 
 static void
+open_load_data (FpiSsm            *ssm,
+                FpiDeviceValidity *self)
+{
+  const ValidityDeviceDesc *desc;
+  GError *error = NULL;
+
+  /* In emulation mode, skip loading external data files —
+   * the emulated device uses in-memory store, not real blobs */
+  if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+    {
+      fp_dbg ("Emulation mode — skipping data file loading");
+      fpi_ssm_next_state (ssm);
+      return;
+    }
+
+  desc = validity_hal_device_lookup (self->dev_type);
+  if (!desc)
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
+      return;
+    }
+
+  validity_data_store_init (&self->device_data);
+  validity_data_store_init (&self->common_data);
+
+  /* Load per-device blobs */
+  if (!validity_data_load_device (&self->device_data,
+                                  desc->vid, desc->pid, &error))
+    {
+      fpi_ssm_mark_failed (ssm, error);
+      return;
+    }
+
+  /* Load common data (partition sigs, CA cert, TLS keys, etc.) */
+  if (!validity_data_load_common (&self->common_data, &error))
+    {
+      fpi_ssm_mark_failed (ssm, error);
+      return;
+    }
+
+  /* Populate TLS state key pointers from common data store */
+  self->tls.password = validity_data_get_bytes (&self->common_data,
+                                                 VALIDITY_DATA_TLS_PASSWORD,
+                                                 &self->tls.password_len);
+  self->tls.gwk_sign = validity_data_get_bytes (&self->common_data,
+                                                  VALIDITY_DATA_GWK_SIGN,
+                                                  &self->tls.gwk_sign_len);
+  self->tls.fw_pubkey_x = validity_data_get_bytes (&self->common_data,
+                                                     VALIDITY_DATA_FW_PUBKEY_X,
+                                                     &self->tls.fw_pubkey_x_len);
+  self->tls.fw_pubkey_y = validity_data_get_bytes (&self->common_data,
+                                                     VALIDITY_DATA_FW_PUBKEY_Y,
+                                                     &self->tls.fw_pubkey_y_len);
+
+  fp_info ("Loaded external data files for %04x:%04x", desc->vid, desc->pid);
+  fpi_ssm_next_state (ssm);
+}
+
+static void
 open_send_init_hardcoded (FpiSsm            *ssm,
                           FpiDeviceValidity *self)
 {
   FpDevice *dev = FP_DEVICE (self);
   FpiUsbTransfer *transfer;
-  const ValidityDeviceDesc *desc =
-    validity_hal_device_lookup (self->dev_type);
-
-  if (!desc || !desc->init_hardcoded)
-    {
-      fp_warn ("No init_hardcoded blob for dev_type %u — skipping",
-               self->dev_type);
-      fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
-      return;
-    }
+  gsize init_len;
+  const guint8 *init_data;
 
   /* In emulation mode, skip raw USB blobs */
   if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
@@ -506,14 +560,22 @@ open_send_init_hardcoded (FpiSsm            *ssm,
       return;
     }
 
-  fp_dbg ("Sending init_hardcoded (%zu bytes)", desc->init_hardcoded_len);
+  init_data = validity_data_get_bytes (&self->device_data,
+                                       VALIDITY_DATA_INIT, &init_len);
+
+  if (!init_data || init_len == 0)
+    {
+      fp_warn ("No init_hardcoded data loaded — skipping");
+      fpi_ssm_jump_to_state (ssm, OPEN_UPLOAD_FWEXT);
+      return;
+    }
+
+  fp_dbg ("Sending init_hardcoded (%zu bytes)", init_len);
   transfer = fpi_usb_transfer_new (dev);
   transfer->short_is_error = TRUE;
   transfer->ssm = ssm;
-  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                              desc->init_hardcoded_len);
-  memcpy (transfer->buffer, desc->init_hardcoded,
-          desc->init_hardcoded_len);
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, init_len);
+  memcpy (transfer->buffer, init_data, init_len);
   fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                            fpi_ssm_usb_transfer_cb, NULL);
 }
@@ -539,6 +601,8 @@ open_send_init_clean_slate (FpiSsm            *ssm,
 {
   FpDevice *dev = FP_DEVICE (self);
   FpiUsbTransfer *transfer;
+  gsize cs_len;
+  const guint8 *cs_data;
 
   /* clean_slate is only sent when fwext is NOT loaded */
   if (self->fwext_loaded)
@@ -547,25 +611,23 @@ open_send_init_clean_slate (FpiSsm            *ssm,
       return;
     }
 
-  const ValidityDeviceDesc *desc =
-    validity_hal_device_lookup (self->dev_type);
+  cs_data = validity_data_get_bytes (&self->device_data,
+                                     VALIDITY_DATA_INIT_CLEAN_SLATE,
+                                     &cs_len);
 
-  if (!desc || !desc->init_clean_slate)
+  if (!cs_data || cs_len == 0)
     {
-      fp_dbg ("No init_clean_slate blob — skipping");
+      fp_dbg ("No init_clean_slate data — skipping");
       fpi_ssm_next_state (ssm);
       return;
     }
 
-  fp_info ("Fwext not loaded — sending init_clean_slate (%zu bytes)",
-           desc->init_clean_slate_len);
+  fp_info ("Fwext not loaded — sending init_clean_slate (%zu bytes)", cs_len);
   transfer = fpi_usb_transfer_new (dev);
   transfer->short_is_error = TRUE;
   transfer->ssm = ssm;
-  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
-                              desc->init_clean_slate_len);
-  memcpy (transfer->buffer, desc->init_clean_slate,
-          desc->init_clean_slate_len);
+  fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT, cs_len);
+  memcpy (transfer->buffer, cs_data, cs_len);
   fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                            fpi_ssm_usb_transfer_cb, NULL);
 }
@@ -1100,6 +1162,10 @@ open_run_state (FpiSsm   *ssm,
       open_recv_get_fw_info (ssm, self);
       break;
 
+    case OPEN_LOAD_DATA:
+      open_load_data (ssm, self);
+      break;
+
     case OPEN_SEND_INIT_HARDCODED:
       open_send_init_hardcoded (ssm, self);
       break;
@@ -1258,6 +1324,8 @@ dev_close (FpDevice *device)
   validity_sensor_state_clear (&self->sensor);
   validity_pair_state_free (&self->pair_state);
   validity_tls_free (&self->tls);
+  validity_data_store_free (&self->device_data);
+  validity_data_store_free (&self->common_data);
 
   g_clear_pointer (&self->emulation_prints, g_ptr_array_unref);
 

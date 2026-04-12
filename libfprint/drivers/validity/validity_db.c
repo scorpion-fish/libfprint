@@ -29,6 +29,7 @@
 #include "fpi-byte-reader.h"
 #include "fpi-byte-utils.h"
 #include "validity_db.h"
+#include "validity.h"
 #include "validity_hal.h"
 #include "vcsfw_protocol.h"
 
@@ -777,16 +778,9 @@ validity_db_build_finger_data (guint16       subtype,
  * ================================================================ */
 
 const guint8 *
-validity_db_get_write_enable_blob (guint dev_type, gsize *out_len)
+validity_db_get_write_enable_blob (FpiDeviceValidity *self, gsize *out_len)
 {
-  const ValidityDeviceDesc *desc = validity_hal_device_lookup (dev_type);
-
-  if (!desc || !desc->db_write_enable || desc->db_write_enable_len == 0)
-    {
-      *out_len = 0;
-      return NULL;
-    }
-
-  *out_len = desc->db_write_enable_len;
-  return desc->db_write_enable;
+  return validity_data_get_bytes (&self->device_data,
+                                  VALIDITY_DATA_DB_WRITE_ENABLE,
+                                  out_len);
 }

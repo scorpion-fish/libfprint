@@ -558,7 +558,7 @@ enroll_db_write_enable (FpiSsm            *ssm,
 {
   /* PY: write_enable() before 1st enrollment_update */
   gsize blob_len;
-  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+  const guint8 *blob = validity_db_get_write_enable_blob (self, &blob_len);
 
   vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
 }
@@ -653,7 +653,7 @@ enroll_db_write_enable_read (FpiSsm            *ssm,
 {
   /* PY: write_enable() before 2nd enrollment_update */
   gsize blob_len;
-  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+  const guint8 *blob = validity_db_get_write_enable_blob (self, &blob_len);
 
   vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
 }
@@ -885,7 +885,7 @@ enroll_init_storage_we (FpiSsm            *ssm,
   /* PY: db.new_user_storate() → new_record(1, 4, 3, 'StgWindsor\0')
    * First: db_write_enable */
   gsize blob_len;
-  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+  const guint8 *blob = validity_db_get_write_enable_blob (self, &blob_len);
 
   vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
 }
@@ -949,7 +949,7 @@ enroll_db_write_enable2 (FpiSsm            *ssm,
 {
   /* Enable DB writes for storing the finger record */
   gsize blob_len;
-  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+  const guint8 *blob = validity_db_get_write_enable_blob (self, &blob_len);
 
   vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
 }
@@ -1073,7 +1073,7 @@ enroll_db_write_enable3 (FpiSsm            *ssm,
 {
   /* PY: new_record calls db_write_enable before each cmd 0x47 */
   gsize blob_len;
-  const guint8 *blob = validity_db_get_write_enable_blob (self->dev_type, &blob_len);
+  const guint8 *blob = validity_db_get_write_enable_blob (self, &blob_len);
 
   vcsfw_tls_cmd_send (self, ssm, blob, blob_len, NULL);
 }

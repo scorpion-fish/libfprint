@@ -23,6 +23,7 @@
 #include "fpi-device.h"
 #include "fpi-ssm.h"
 #include "validity_capture.h"
+#include "validity_data.h"
 #include "validity_db.h"
 #include "validity_pair.h"
 #include "validity_sensor.h"
@@ -248,6 +249,10 @@ struct _FpiDeviceValidity
   ValidityDeviceType  dev_type;
   ValidityVersionInfo version_info;
   GCancellable       *interrupt_cancellable;
+
+  /* Runtime data files loaded from libfprint-validity-data package */
+  ValidityDataStore   device_data;
+  ValidityDataStore   common_data;
 
   /* TLS session state */
   ValidityTlsState tls;

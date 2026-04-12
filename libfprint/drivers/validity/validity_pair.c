@@ -26,6 +26,7 @@
 #include "drivers_api.h"
 #include "fpi-byte-utils.h"
 #include "validity.h"
+#include "validity_data.h"
 #include "validity_pair.h"
 #include "validity_tls.h"
 #include "vcsfw_protocol.h"
@@ -39,17 +40,9 @@
 #include <openssl/param_build.h>
 #include <string.h>
 
-/* Include CA cert and other pairing constants */
-#include "validity_pair_constants.inc"
-
-/* Hardcoded password for HS_KEY_PAIR_GEN derivation.
- * From python-validity tls.py: password_hardcoded */
-static const guint8 password_hardcoded[] = {
-  0x71, 0x7c, 0xd7, 0x2d, 0x09, 0x62, 0xbc, 0x4a,
-  0x28, 0x46, 0x13, 0x8d, 0xbb, 0x2c, 0x24, 0x19,
-  0x25, 0x12, 0xa7, 0x64, 0x07, 0x06, 0x5f, 0x38,
-  0x38, 0x46, 0x13, 0x9d, 0x4b, 0xec, 0x20, 0x33,
-};
+/* CA cert, partition signatures, and TLS keys are now loaded at runtime
+ * from external .bin files via validity_data.c. See the
+ * libfprint-validity-data package. */
 
 /* ================================================================
  * Pairing state management
@@ -204,15 +197,18 @@ serialize_flash_params (const ValidityFlashIcParams *ic, guint8 *out)
  * ================================================================ */
 
 static EVP_PKEY *
-derive_hs_signing_key (void)
+derive_hs_signing_key (const guint8 *password, gsize password_len)
 {
-  const guint8 *key = password_hardcoded;
+  if (!password || password_len < 32)
+    return NULL;
+
+  const guint8 *key = password;
   guint8 prf_seed[15 + 16 + 2]; /* "HS_KEY_PAIR_GEN" + password[16:32] + 0xaa*2 */
   guint8 hs_key_bytes[32];
 
   /* Build PRF seed: label + password_tail + 0xaa padding */
   memcpy (prf_seed, "HS_KEY_PAIR_GEN", 15);
-  memcpy (prf_seed + 15, password_hardcoded + 16, 16);
+  memcpy (prf_seed + 15, password + 16, 16);
   prf_seed[31] = 0xaa;
   prf_seed[32] = 0xaa;
 
@@ -291,6 +287,8 @@ derive_hs_signing_key (void)
 guint8 *
 validity_pair_make_cert (const guint8 *client_public_x,
                          const guint8 *client_public_y,
+                         const guint8 *password,
+                         gsize         password_len,
                          gsize        *out_len)
 {
   guint8 body[CERT_BODY_SIZE];
@@ -304,7 +302,7 @@ validity_pair_make_cert (const guint8 *client_public_x,
   /* 76 zero bytes at offset 108..183 */
 
   /* Sign body with HS key (ECDSA + SHA-256) */
-  EVP_PKEY *hs_key = derive_hs_signing_key ();
+  EVP_PKEY *hs_key = derive_hs_signing_key (password, password_len);
   if (!hs_key)
     {
       fp_warn ("Failed to derive HS signing key");
@@ -441,8 +439,14 @@ validity_pair_encrypt_key (const guint8 *client_private,
 guint8 *
 validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
                                          const ValidityFlashLayout   *layout,
+                                         const guint8                *partition_sig,
+                                         gsize                        partition_sig_len,
                                          const guint8                *client_public_x,
                                          const guint8                *client_public_y,
+                                         const guint8                *password,
+                                         gsize                        password_len,
+                                         const guint8                *ca_cert,
+                                         gsize                        ca_cert_len,
                                          gsize                       *out_len)
 {
   /* Build flash IC params body (hdr 0) */
@@ -458,14 +462,14 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   /* Build partition table body (hdr 1):
    *   [partition entries (48 bytes each)] + [RSA signature (256 bytes)] */
   gsize ptbl_body_len = (layout->num_partitions * VALIDITY_PARTITION_ENTRY_SIZE) +
-                        layout->partition_sig_len;
+                        partition_sig_len;
   g_autofree guint8 *ptbl_body = g_malloc0 (ptbl_body_len);
 
   for (gsize i = 0; i < layout->num_partitions; i++)
     validity_pair_serialize_partition (&layout->partitions[i],
                                        ptbl_body + (i * VALIDITY_PARTITION_ENTRY_SIZE));
   memcpy (ptbl_body + (layout->num_partitions * VALIDITY_PARTITION_ENTRY_SIZE),
-          layout->partition_sig, layout->partition_sig_len);
+          partition_sig, partition_sig_len);
 
   gsize hdr1_len;
   g_autofree guint8 *hdr1 = build_header (VALIDITY_HDR_PARTITION_TABLE,
@@ -476,6 +480,7 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   gsize cert_len;
   g_autofree guint8 *cert = validity_pair_make_cert (client_public_x,
                                                      client_public_y,
+                                                     password, password_len,
                                                      &cert_len);
   if (!cert)
     return NULL;
@@ -485,12 +490,10 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
                                           cert, cert_len,
                                           &hdr5_len);
 
-  /* CA certificate (hdr 3) — from auto-generated constants */
-  gsize ca_cert_len = sizeof (ca_cert_hardcoded);
-
+  /* CA certificate (hdr 3) — from runtime data files */
   gsize hdr3_len;
   g_autofree guint8 *hdr3 = build_header (VALIDITY_HDR_CA_CERT,
-                                          ca_cert_hardcoded, ca_cert_len,
+                                          ca_cert, ca_cert_len,
                                           &hdr3_len);
 
   /* Assemble: [4f 00 00 00 00] + hdr0 + hdr1 + hdr5 + hdr3 */
@@ -559,6 +562,8 @@ append_flash_block (guint8 *buf, gsize offset, guint16 id,
 
 guint8 *
 validity_pair_build_tls_flash (const ValidityPairState *state,
+                               const guint8            *ca_cert,
+                               gsize                    ca_cert_len,
                                gsize                   *out_len)
 {
   guint8 *buf = g_malloc (TLS_FLASH_IMAGE_SIZE);
@@ -585,9 +590,8 @@ validity_pair_build_tls_flash (const ValidityPairState *state,
     offset = append_flash_block (buf, offset, 3,
                                  state->server_cert, state->server_cert_len);
 
-  /* Block 5: CA certificate (hardcoded) */
-  offset = append_flash_block (buf, offset, 5,
-                               ca_cert_hardcoded, sizeof (ca_cert_hardcoded));
+  /* Block 5: CA certificate (from runtime data files) */
+  offset = append_flash_block (buf, offset, 5, ca_cert, ca_cert_len);
 
   /* Block 1: empty placeholder (256 zeros) */
   offset = append_flash_block (buf, offset, 1, empty_block, sizeof (empty_block));
@@ -764,10 +768,13 @@ static void
 pair_send_reset_blob (FpiSsm            *ssm,
                       FpiDeviceValidity *self)
 {
-  ValidityPairState *ps = &self->pair_state;
+  gsize reset_len;
+  const guint8 *reset_data;
 
   /* Send reset_blob via raw USB (python-validity: usb.cmd(reset_blob)) */
-  if (!ps->dev_desc->reset_blob || ps->dev_desc->reset_blob_len == 0)
+  reset_data = validity_data_get_bytes (&self->device_data,
+                                        VALIDITY_DATA_RESET, &reset_len);
+  if (!reset_data || reset_len == 0)
     {
       fp_warn ("No reset_blob available for this device");
       fpi_ssm_mark_failed (ssm,
@@ -775,9 +782,7 @@ pair_send_reset_blob (FpiSsm            *ssm,
       return;
     }
 
-  vcsfw_cmd_send (self, ssm,
-                  ps->dev_desc->reset_blob,
-                  ps->dev_desc->reset_blob_len, NULL);
+  vcsfw_cmd_send (self, ssm, reset_data, reset_len, NULL);
 }
 
 static void
@@ -848,12 +853,42 @@ pair_partition_flash_send (FpiSsm            *ssm,
       pub_y_le[i] = pub_y_be[31 - i];
     }
 
-  /* Build CMD 0x4f */
+  /* Build CMD 0x4f — get data from runtime data store */
+  gsize partition_sig_len, password_len, ca_cert_len;
+  const guint8 *partition_sig_data;
+  const guint8 *password_data;
+  const guint8 *ca_cert_data;
+
+  /* Select partition signature based on PID */
+  ValidityDataTag sig_tag = (ps->dev_desc->pid == 0x0090)
+    ? VALIDITY_DATA_PARTITION_SIG_0090
+    : VALIDITY_DATA_PARTITION_SIG_STANDARD;
+
+  partition_sig_data = validity_data_get_bytes (&self->common_data,
+                                                sig_tag, &partition_sig_len);
+  password_data = validity_data_get_bytes (&self->common_data,
+                                           VALIDITY_DATA_TLS_PASSWORD,
+                                           &password_len);
+  ca_cert_data = validity_data_get_bytes (&self->common_data,
+                                          VALIDITY_DATA_CA_PUBKEY,
+                                          &ca_cert_len);
+
+  if (!partition_sig_data || !password_data || !ca_cert_data)
+    {
+      fp_warn ("Missing runtime data for pairing");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+
   gsize cmd_len;
   g_autofree guint8 *cmd = validity_pair_build_partition_flash_cmd (
     &ps->flash_ic,
     ps->dev_desc->flash_layout,
+    partition_sig_data, partition_sig_len,
     pub_x_le, pub_y_le,
+    password_data, password_len,
+    ca_cert_data, ca_cert_len,
     &cmd_len);
 
   if (!cmd)
@@ -1172,9 +1207,17 @@ pair_erase_dbe_send (FpiSsm            *ssm,
            ps->erase_step + 1,
            (guint) VALIDITY_PAIR_NUM_ERASE_STEPS);
 
-  vcsfw_tls_cmd_send (self, ssm,
-                      ps->dev_desc->db_write_enable,
-                      ps->dev_desc->db_write_enable_len, NULL);
+  gsize dbe_len;
+  const guint8 *dbe_data = validity_data_get_bytes (&self->device_data,
+                                                     VALIDITY_DATA_DB_WRITE_ENABLE,
+                                                     &dbe_len);
+  if (!dbe_data || dbe_len == 0)
+    {
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+  vcsfw_tls_cmd_send (self, ssm, dbe_data, dbe_len, NULL);
 }
 
 static void
@@ -1240,12 +1283,19 @@ static void
 pair_write_dbe_send (FpiSsm            *ssm,
                      FpiDeviceValidity *self)
 {
-  ValidityPairState *ps = &self->pair_state;
-
   /* db_write_enable before write_flash */
-  vcsfw_tls_cmd_send (self, ssm,
-                      ps->dev_desc->db_write_enable,
-                      ps->dev_desc->db_write_enable_len, NULL);
+  gsize dbe_len;
+  const guint8 *dbe_data = validity_data_get_bytes (&self->device_data,
+                                                     VALIDITY_DATA_DB_WRITE_ENABLE,
+                                                     &dbe_len);
+  if (!dbe_data || dbe_len == 0)
+    {
+      fp_warn ("No db_write_enable data for pairing");
+      fpi_ssm_mark_failed (ssm,
+                           fpi_device_error_new (FP_DEVICE_ERROR_DATA_NOT_FOUND));
+      return;
+    }
+  vcsfw_tls_cmd_send (self, ssm, dbe_data, dbe_len, NULL);
 }
 
 static void
@@ -1255,9 +1305,13 @@ pair_write_flash_send (FpiSsm            *ssm,
   ValidityPairState *ps = &self->pair_state;
 
   /* Build TLS flash image */
+  gsize ca_len;
+  const guint8 *ca_data = validity_data_get_bytes (&self->common_data,
+                                                    VALIDITY_DATA_CA_PUBKEY,
+                                                    &ca_len);
   gsize flash_len;
   g_autofree guint8 *flash_data =
-    validity_pair_build_tls_flash (ps, &flash_len);
+    validity_pair_build_tls_flash (ps, ca_data, ca_len, &flash_len);
 
   /* CMD 0x41: WRITE_FLASH
    * Format: [0x41][partition:1][flag:1][reserved:2][offset:4LE][size:4LE][data]

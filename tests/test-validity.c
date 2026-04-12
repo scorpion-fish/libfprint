@@ -11,6 +11,7 @@
 
 #include <glib.h>
 #include <string.h>
+#include <unistd.h>
 #include <glib/gstdio.h>
 
 #include <openssl/evp.h>
@@ -112,7 +113,7 @@ test_hal_lookup_by_pid_invalid (void)
 }
 
 /* ================================================================
- * T7.5: All devices have non-empty blobs
+ * T7.5: All devices have flash layout (blobs loaded at runtime)
  * ================================================================ */
 static void
 test_hal_blobs_present (void)
@@ -125,22 +126,15 @@ test_hal_blobs_present (void)
       const ValidityDeviceDesc *desc = validity_hal_device_lookup (types[i]);
       g_assert_nonnull (desc);
 
-      /* init_hardcoded must be present for all */
-      g_assert_nonnull (desc->init_hardcoded);
-      g_assert_cmpuint (desc->init_hardcoded_len, >, 0);
-
-      /* reset_blob must be present for all */
-      g_assert_nonnull (desc->reset_blob);
-      g_assert_cmpuint (desc->reset_blob_len, >, 0);
-
-      /* db_write_enable must be present for all */
-      g_assert_nonnull (desc->db_write_enable);
-      g_assert_cmpuint (desc->db_write_enable_len, >, 0);
+      /* All devices must have vid, pid, and flash_layout */
+      g_assert_cmpuint (desc->vid, !=, 0);
+      g_assert_cmpuint (desc->pid, !=, 0);
+      g_assert_nonnull (desc->flash_layout);
     }
 }
 
 /* ================================================================
- * T7.6: PID 0090 has smaller db partition and no clean_slate blob
+ * T7.6: PID 0090 flash layout
  * ================================================================ */
 static void
 test_hal_pid_0090_specifics (void)
@@ -149,10 +143,6 @@ test_hal_pid_0090_specifics (void)
 
   g_assert_nonnull (desc);
 
-  /* 0090 has no init_hardcoded_clean_slate */
-  g_assert_null (desc->init_clean_slate);
-  g_assert_cmpuint (desc->init_clean_slate_len, ==, 0);
-
   /* Flash layout should exist */
   g_assert_nonnull (desc->flash_layout);
   g_assert_cmpuint (desc->flash_layout->num_partitions, ==,
@@ -160,7 +150,7 @@ test_hal_pid_0090_specifics (void)
 }
 
 /* ================================================================
- * T7.7: Non-0090 devices have init_hardcoded_clean_slate
+ * T7.7: Non-0090 devices also have flash layout
  * ================================================================ */
 static void
 test_hal_clean_slate_present (void)
@@ -171,8 +161,7 @@ test_hal_clean_slate_present (void)
     {
       const ValidityDeviceDesc *desc = validity_hal_device_lookup (types[i]);
       g_assert_nonnull (desc);
-      g_assert_nonnull (desc->init_clean_slate);
-      g_assert_cmpuint (desc->init_clean_slate_len, >, 0);
+      g_assert_nonnull (desc->flash_layout);
     }
 }
 
@@ -195,11 +184,6 @@ test_hal_flash_layout (void)
       g_assert_cmpuint (layout->num_partitions, ==,
                         VALIDITY_FLASH_NUM_PARTITIONS);
 
-      /* Signature must be 256 bytes */
-      g_assert_nonnull (layout->partition_sig);
-      g_assert_cmpuint (layout->partition_sig_len, ==,
-                        VALIDITY_PARTITION_SIG_SIZE);
-
       /* Verify partitions are ordered and non-overlapping */
       for (guint p = 0; p < layout->num_partitions; p++)
         {
@@ -217,7 +201,7 @@ test_hal_flash_layout (void)
 }
 
 /* ================================================================
- * T7.9: Blob sizes match expected values from python-validity
+ * T7.9: Device descriptors have correct VID/PID
  * ================================================================ */
 static void
 test_hal_blob_sizes (void)
@@ -226,21 +210,14 @@ test_hal_blob_sizes (void)
     validity_hal_device_lookup (VALIDITY_DEV_9A);
 
   g_assert_nonnull (desc_9a);
-
-  /* 009a blobs: init=581, clean_slate=741, reset=12037, dbe=3621 */
-  g_assert_cmpuint (desc_9a->init_hardcoded_len, ==, 581);
-  g_assert_cmpuint (desc_9a->init_clean_slate_len, ==, 741);
-  g_assert_cmpuint (desc_9a->reset_blob_len, ==, 12037);
-  g_assert_cmpuint (desc_9a->db_write_enable_len, ==, 3621);
+  g_assert_cmpuint (desc_9a->vid, ==, 0x06cb);
+  g_assert_cmpuint (desc_9a->pid, ==, 0x009a);
 
   const ValidityDeviceDesc *desc_90 =
     validity_hal_device_lookup (VALIDITY_DEV_90);
   g_assert_nonnull (desc_90);
-
-  /* 0090 blobs: init=485, no clean_slate, reset=11493, dbe=1765 */
-  g_assert_cmpuint (desc_90->init_hardcoded_len, ==, 485);
-  g_assert_cmpuint (desc_90->reset_blob_len, ==, 11493);
-  g_assert_cmpuint (desc_90->db_write_enable_len, ==, 1765);
+  g_assert_cmpuint (desc_90->vid, ==, 0x138a);
+  g_assert_cmpuint (desc_90->pid, ==, 0x0090);
 }
 
 /* ================================================================
@@ -1361,22 +1338,22 @@ test_unsupported_pid_firmware (void)
 /* ================================================================
  * T3.10: test_fwext_db_write_enable_blob
  *
- * Verify that db_write_enable blob is returned for supported PID
- * and NULL for unsupported PID.
+ * Since blobs are now loaded from external data files at runtime,
+ * this test verifies the function returns NULL when no data is loaded.
  * ================================================================ */
 static void
 test_fwext_db_write_enable_blob (void)
 {
+  /* Create a minimal FpiDeviceValidity with empty data stores.
+   * Since no data files are loaded, the accessor should return NULL. */
+  FpiDeviceValidity dev = { 0 };
+  validity_data_store_init (&dev.device_data);
+
   gsize len;
-  const guint8 *blob;
-
-  blob = validity_fwext_get_db_write_enable (0x06cb, 0x009a, &len);
-  g_assert_nonnull (blob);
-  g_assert_cmpuint (len, ==, 3621);
-
-  blob = validity_fwext_get_db_write_enable (0x1234, 0x5678, &len);
+  const guint8 *blob = validity_fwext_get_db_write_enable (&dev, &len);
   g_assert_null (blob);
-  g_assert_cmpuint (len, ==, 0);
+
+  validity_data_store_free (&dev.device_data);
 }
 
 /* ================================================================
@@ -1967,30 +1944,20 @@ test_build_finger_data (void)
 /* ================================================================
  * T6.24: test_db_write_enable_blob
  *
- * Verify db_write_enable blob accessor returns a valid blob.
+ * Since blobs are now loaded from external data files at runtime,
+ * verify the function returns NULL when no data is loaded.
  * ================================================================ */
 static void
 test_db_write_enable_blob (void)
 {
+  FpiDeviceValidity dev = { 0 };
+  validity_data_store_init (&dev.device_data);
+
   gsize len;
+  const guint8 *blob = validity_db_get_write_enable_blob (&dev, &len);
+  g_assert_null (blob);
 
-  /* Test with 009a device type (known to have a 3621-byte blob) */
-  const guint8 *blob = validity_db_get_write_enable_blob (VALIDITY_DEV_9A, &len);
-
-  g_assert_nonnull (blob);
-  g_assert_cmpuint (len, >, 0);
-  g_assert_cmpuint (len, ==, 3621);
-
-  /* Test all supported device types return valid blobs */
-  const guint dev_types[] = { VALIDITY_DEV_90, VALIDITY_DEV_97,
-                              VALIDITY_DEV_9A, VALIDITY_DEV_9D };
-  for (guint i = 0; i < G_N_ELEMENTS (dev_types); i++)
-    {
-      gsize dbe_len;
-      const guint8 *dbe = validity_db_get_write_enable_blob (dev_types[i], &dbe_len);
-      g_assert_nonnull (dbe);
-      g_assert_cmpuint (dbe_len, >, 0);
-    }
+  validity_data_store_free (&dev.device_data);
 }
 
 /* ================================================================
@@ -3462,7 +3429,11 @@ test_make_cert_size (void)
   RAND_bytes (pub_y, 32);
 
   gsize cert_len;
-  g_autofree guint8 *cert = validity_pair_make_cert (pub_x, pub_y, &cert_len);
+  guint8 password[32];
+  RAND_bytes (password, sizeof (password));
+  g_autofree guint8 *cert = validity_pair_make_cert (pub_x, pub_y,
+                                                      password, sizeof (password),
+                                                      &cert_len);
 
   g_assert_nonnull (cert);
   g_assert_cmpuint (cert_len, ==, VALIDITY_CLIENT_CERT_SIZE);
@@ -3485,10 +3456,15 @@ test_make_cert_deterministic (void)
    * without RFC 6979, so we can only verify structure matches. */
   guint8 pub_x[32] = { 0x01 };
   guint8 pub_y[32] = { 0x02 };
+  guint8 password[32] = { 0x03 };
 
   gsize len1, len2;
-  g_autofree guint8 *cert1 = validity_pair_make_cert (pub_x, pub_y, &len1);
-  g_autofree guint8 *cert2 = validity_pair_make_cert (pub_x, pub_y, &len2);
+  g_autofree guint8 *cert1 = validity_pair_make_cert (pub_x, pub_y,
+                                                       password, sizeof (password),
+                                                       &len1);
+  g_autofree guint8 *cert2 = validity_pair_make_cert (pub_x, pub_y,
+                                                       password, sizeof (password),
+                                                       &len2);
 
   g_assert_nonnull (cert1);
   g_assert_nonnull (cert2);
@@ -3584,10 +3560,22 @@ test_build_partition_flash_cmd (void)
   RAND_bytes (pub_x, 32);
   RAND_bytes (pub_y, 32);
 
+  /* Create dummy data for runtime parameters */
+  guint8 partition_sig[256];
+  guint8 password[32];
+  guint8 ca_cert[256];
+  RAND_bytes (partition_sig, sizeof (partition_sig));
+  RAND_bytes (password, sizeof (password));
+  RAND_bytes (ca_cert, sizeof (ca_cert));
+
   gsize cmd_len;
   g_autofree guint8 *cmd =
     validity_pair_build_partition_flash_cmd (&flash_ic, desc->flash_layout,
-                                             pub_x, pub_y, &cmd_len);
+                                             partition_sig, sizeof (partition_sig),
+                                             pub_x, pub_y,
+                                             password, sizeof (password),
+                                             ca_cert, sizeof (ca_cert),
+                                             &cmd_len);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (cmd_len, >, 5);
@@ -3625,8 +3613,13 @@ test_build_tls_flash_size (void)
   state.ecdh_blob = ecdh_blob;
   state.ecdh_blob_len = sizeof (ecdh_blob);
 
+  guint8 ca_cert[256];
+  RAND_bytes (ca_cert, sizeof (ca_cert));
+
   gsize flash_len;
-  g_autofree guint8 *flash = validity_pair_build_tls_flash (&state, &flash_len);
+  g_autofree guint8 *flash = validity_pair_build_tls_flash (&state,
+                                                             ca_cert, sizeof (ca_cert),
+                                                             &flash_len);
 
   g_assert_nonnull (flash);
   g_assert_cmpuint (flash_len, ==, 0x1000);
@@ -3674,8 +3667,13 @@ test_build_tls_flash_blocks (void)
   state.ecdh_blob = ecdh_blob;
   state.ecdh_blob_len = sizeof (ecdh_blob);
 
+  guint8 ca_cert2[256];
+  memset (ca_cert2, 0xDD, sizeof (ca_cert2));
+
   gsize flash_len;
-  g_autofree guint8 *flash = validity_pair_build_tls_flash (&state, &flash_len);
+  g_autofree guint8 *flash = validity_pair_build_tls_flash (&state,
+                                                             ca_cert2, sizeof (ca_cert2),
+                                                             &flash_len);
   g_assert_nonnull (flash);
 
   /* Block 0 should be first: id=0, size=1 */
@@ -4692,8 +4690,611 @@ test_capture_split_real_prog (void)
 }
 
 /* ================================================================
- * main
+ * Tests: Data Loader (validity_data.c)
  * ================================================================ */
+
+/* ================================================================
+ * T8.1: Store init/free — empty store returns NULL for all tags
+ * ================================================================ */
+static void
+test_data_store_empty (void)
+{
+  ValidityDataStore store;
+
+  validity_data_store_init (&store);
+
+  /* All tags should return NULL */
+  for (int tag = 0; tag < VALIDITY_DATA_NUM_TAGS; tag++)
+    {
+      gsize len;
+      const guint8 *data = validity_data_get_bytes (&store, tag, &len);
+      g_assert_null (data);
+      g_assert_cmpuint (len, ==, 0);
+
+      GBytes *bytes = validity_data_get (&store, tag);
+      g_assert_null (bytes);
+    }
+
+  validity_data_store_free (&store);
+}
+
+/* ================================================================
+ * T8.2: Store double free — should not crash
+ * ================================================================ */
+static void
+test_data_store_double_free (void)
+{
+  ValidityDataStore store;
+
+  validity_data_store_init (&store);
+  validity_data_store_free (&store);
+  validity_data_store_free (&store);
+}
+
+/* ================================================================
+ * T8.3: Load file with valid HMAC
+ * ================================================================ */
+static void
+test_data_load_valid_hmac (void)
+{
+  /* Create a temp file with valid HMAC-SHA256 */
+  guint8 payload[] = { 0xDE, 0xAD, 0xBE, 0xEF };
+  gsize payload_len = sizeof (payload);
+
+  /* Compute HMAC-SHA256 with the known key */
+  const guint8 hmac_key[32] = {
+    0x6c, 0x69, 0x62, 0x66, 0x70, 0x72, 0x69, 0x6e,
+    0x74, 0x2d, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x69,
+    0x74, 0x79, 0x2d, 0x64, 0x61, 0x74, 0x61, 0x2d,
+    0x69, 0x6e, 0x74, 0x65, 0x67, 0x72, 0x69, 0x74,
+  };
+
+  GHmac *hmac = g_hmac_new (G_CHECKSUM_SHA256, hmac_key, sizeof (hmac_key));
+  g_hmac_update (hmac, payload, payload_len);
+  guint8 trailer[32];
+  gsize digest_len = sizeof (trailer);
+  g_hmac_get_digest (hmac, trailer, &digest_len);
+  g_hmac_unref (hmac);
+
+  /* Write payload + trailer to temp file */
+  g_autofree gchar *tmpfile = NULL;
+  gint fd = g_file_open_tmp ("validity-test-XXXXXX.bin", &tmpfile, NULL);
+  g_assert_cmpint (fd, >, 0);
+
+  g_assert_true (write (fd, payload, payload_len) == (ssize_t) payload_len);
+  g_assert_true (write (fd, trailer, sizeof (trailer)) == sizeof (trailer));
+  close (fd);
+
+  /* Load and verify */
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_file (&store, VALIDITY_DATA_INIT,
+                                          tmpfile, &error);
+  g_assert_no_error (error);
+  g_assert_true (ok);
+
+  /* Verify loaded data matches payload (without HMAC) */
+  gsize len;
+  const guint8 *data = validity_data_get_bytes (&store, VALIDITY_DATA_INIT, &len);
+  g_assert_nonnull (data);
+  g_assert_cmpuint (len, ==, payload_len);
+  g_assert_cmpmem (data, len, payload, payload_len);
+
+  validity_data_store_free (&store);
+  g_unlink (tmpfile);
+}
+
+/* ================================================================
+ * T8.4: Load file with corrupted HMAC — should fail
+ * ================================================================ */
+static void
+test_data_load_corrupt_hmac (void)
+{
+  guint8 payload[] = { 0xCA, 0xFE };
+  guint8 bad_trailer[32];
+  memset (bad_trailer, 0xFF, sizeof (bad_trailer));
+
+  g_autofree gchar *tmpfile = NULL;
+  gint fd = g_file_open_tmp ("validity-test-XXXXXX.bin", &tmpfile, NULL);
+  g_assert_cmpint (fd, >, 0);
+
+  g_assert_true (write (fd, payload, sizeof (payload)) == sizeof (payload));
+  g_assert_true (write (fd, bad_trailer, sizeof (bad_trailer)) == sizeof (bad_trailer));
+  close (fd);
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_file (&store, VALIDITY_DATA_INIT,
+                                          tmpfile, &error);
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_error_free (error);
+
+  /* Tag should not be populated */
+  gsize len;
+  const guint8 *data = validity_data_get_bytes (&store, VALIDITY_DATA_INIT, &len);
+  g_assert_null (data);
+
+  validity_data_store_free (&store);
+  g_unlink (tmpfile);
+}
+
+/* ================================================================
+ * T8.5: Load file too small — should fail
+ * ================================================================ */
+static void
+test_data_load_too_small (void)
+{
+  /* File with only 20 bytes — less than HMAC size (32) */
+  guint8 tiny[20];
+  memset (tiny, 0x42, sizeof (tiny));
+
+  g_autofree gchar *tmpfile = NULL;
+  gint fd = g_file_open_tmp ("validity-test-XXXXXX.bin", &tmpfile, NULL);
+  g_assert_cmpint (fd, >, 0);
+
+  g_assert_true (write (fd, tiny, sizeof (tiny)) == sizeof (tiny));
+  close (fd);
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_file (&store, VALIDITY_DATA_INIT,
+                                          tmpfile, &error);
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_error_free (error);
+
+  validity_data_store_free (&store);
+  g_unlink (tmpfile);
+}
+
+/* ================================================================
+ * T8.6: Load nonexistent file — should fail
+ * ================================================================ */
+static void
+test_data_load_nonexistent (void)
+{
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_file (&store, VALIDITY_DATA_INIT,
+                                          "/nonexistent/path/blob.bin",
+                                          &error);
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_error_free (error);
+
+  validity_data_store_free (&store);
+}
+
+/* ================================================================
+ * T8.7: Tag enum values are contiguous
+ * ================================================================ */
+static void
+test_data_tag_enum (void)
+{
+  g_assert_cmpint (VALIDITY_DATA_INIT, ==, 0);
+  g_assert_cmpint (VALIDITY_DATA_NUM_TAGS, ==, 11);
+  g_assert_cmpint (VALIDITY_DATA_FW_PUBKEY_Y, ==,
+                   VALIDITY_DATA_NUM_TAGS - 1);
+}
+
+/* ================================================================
+ * Helper: write a file with valid HMAC-SHA256 trailer
+ * ================================================================ */
+static void
+write_hmac_file (const gchar  *path,
+                 const guint8 *payload,
+                 gsize         payload_len)
+{
+  static const guint8 hmac_key[32] = {
+    0x6c, 0x69, 0x62, 0x66, 0x70, 0x72, 0x69, 0x6e,
+    0x74, 0x2d, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x69,
+    0x74, 0x79, 0x2d, 0x64, 0x61, 0x74, 0x61, 0x2d,
+    0x69, 0x6e, 0x74, 0x65, 0x67, 0x72, 0x69, 0x74,
+  };
+
+  GHmac *hmac = g_hmac_new (G_CHECKSUM_SHA256, hmac_key, sizeof (hmac_key));
+  g_hmac_update (hmac, payload, payload_len);
+  guint8 trailer[32];
+  gsize digest_len = sizeof (trailer);
+  g_hmac_get_digest (hmac, trailer, &digest_len);
+  g_hmac_unref (hmac);
+
+  gsize total = payload_len + 32;
+  g_autofree guint8 *buf = g_malloc (total);
+  memcpy (buf, payload, payload_len);
+  memcpy (buf + payload_len, trailer, 32);
+
+  g_assert_true (g_file_set_contents (path, (const gchar *) buf, total, NULL));
+}
+
+/* ================================================================
+ * T8.8: load_device — missing directory returns DATA_NOT_FOUND
+ * ================================================================ */
+static void
+test_data_load_device_missing (void)
+{
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  /* Temporarily override search paths to a non-existent directory */
+  const gchar *saved = validity_data_search_paths[0];
+  validity_data_search_paths[0] = "/tmp/nonexistent_validity_data_dir";
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_NOT_FOUND);
+  g_error_free (error);
+
+  /* Restore */
+  validity_data_search_paths[0] = saved;
+  validity_data_search_paths[1] = "/usr/local/share/libfprint/validity";
+
+  validity_data_store_free (&store);
+}
+
+/* ================================================================
+ * T8.9: load_device — directory exists but mandatory init.bin missing
+ * ================================================================ */
+static void
+test_data_load_device_missing_init (void)
+{
+  /* Create temp dir with the expected subdir but no files */
+  g_autofree gchar *tmpdir = g_dir_make_tmp ("validity-data-XXXXXX", NULL);
+  g_assert_nonnull (tmpdir);
+
+  g_autofree gchar *devdir = g_build_filename (tmpdir, "06cb_009a", NULL);
+  g_assert_cmpint (g_mkdir (devdir, 0755), ==, 0);
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = tmpdir;
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_NOT_FOUND);
+  g_error_free (error);
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  validity_data_store_free (&store);
+  g_rmdir (devdir);
+  g_rmdir (tmpdir);
+}
+
+/* ================================================================
+ * T8.10: load_device — valid temp dir with init.bin loads correctly
+ * ================================================================ */
+static void
+test_data_load_device_valid (void)
+{
+  g_autofree gchar *tmpdir = g_dir_make_tmp ("validity-data-XXXXXX", NULL);
+  g_assert_nonnull (tmpdir);
+
+  g_autofree gchar *devdir = g_build_filename (tmpdir, "06cb_009a", NULL);
+  g_assert_cmpint (g_mkdir (devdir, 0755), ==, 0);
+
+  /* Write a valid init.bin (mandatory) */
+  guint8 init_payload[] = { 0x01, 0x02, 0x03, 0x04, 0x05 };
+  g_autofree gchar *init_path = g_build_filename (devdir, "init.bin", NULL);
+  write_hmac_file (init_path, init_payload, sizeof (init_payload));
+
+  /* Write a valid db_write_enable.bin (optional) */
+  guint8 dbe_payload[] = { 0xAA, 0xBB };
+  g_autofree gchar *dbe_path =
+    g_build_filename (devdir, "db_write_enable.bin", NULL);
+  write_hmac_file (dbe_path, dbe_payload, sizeof (dbe_payload));
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = tmpdir;
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+
+  g_assert_no_error (error);
+  g_assert_true (ok);
+
+  /* Verify init was loaded */
+  gsize len;
+  const guint8 *data = validity_data_get_bytes (&store, VALIDITY_DATA_INIT, &len);
+  g_assert_nonnull (data);
+  g_assert_cmpuint (len, ==, sizeof (init_payload));
+  g_assert_cmpmem (data, len, init_payload, sizeof (init_payload));
+
+  /* Verify db_write_enable was loaded */
+  const guint8 *dbe = validity_data_get_bytes (&store,
+                                                VALIDITY_DATA_DB_WRITE_ENABLE,
+                                                &len);
+  g_assert_nonnull (dbe);
+  g_assert_cmpuint (len, ==, sizeof (dbe_payload));
+  g_assert_cmpmem (dbe, len, dbe_payload, sizeof (dbe_payload));
+
+  /* Optional files not present should be NULL */
+  const guint8 *reset = validity_data_get_bytes (&store,
+                                                  VALIDITY_DATA_RESET, &len);
+  g_assert_null (reset);
+  g_assert_cmpuint (len, ==, 0);
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  validity_data_store_free (&store);
+  g_unlink (init_path);
+  g_unlink (dbe_path);
+  g_rmdir (devdir);
+  g_rmdir (tmpdir);
+}
+
+/* ================================================================
+ * T8.11: load_common — missing files returns DATA_NOT_FOUND
+ * ================================================================ */
+static void
+test_data_load_common_missing (void)
+{
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = "/tmp/nonexistent_validity_common_dir";
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_common (&store, &error);
+
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_NOT_FOUND);
+  g_error_free (error);
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  validity_data_store_free (&store);
+}
+
+/* ================================================================
+ * T8.12: load_common — valid temp dir loads all 7 common files
+ * ================================================================ */
+static void
+test_data_load_common_valid (void)
+{
+  g_autofree gchar *tmpdir = g_dir_make_tmp ("validity-common-XXXXXX", NULL);
+  g_assert_nonnull (tmpdir);
+
+  /* Write all 7 common files with test payloads */
+  static const struct {
+    const gchar    *filename;
+    ValidityDataTag tag;
+    guint8          marker;
+  } files[] = {
+    { "partition_sig_standard.bin", VALIDITY_DATA_PARTITION_SIG_STANDARD, 0x01 },
+    { "partition_sig_0090.bin",     VALIDITY_DATA_PARTITION_SIG_0090,     0x02 },
+    { "ca_pubkey.bin",              VALIDITY_DATA_CA_PUBKEY,              0x03 },
+    { "tls_password.bin",           VALIDITY_DATA_TLS_PASSWORD,           0x04 },
+    { "gwk_sign.bin",               VALIDITY_DATA_GWK_SIGN,              0x05 },
+    { "fw_pubkey_x.bin",            VALIDITY_DATA_FW_PUBKEY_X,           0x06 },
+    { "fw_pubkey_y.bin",            VALIDITY_DATA_FW_PUBKEY_Y,           0x07 },
+  };
+
+  g_autofree gchar *paths[7] = { NULL };
+  for (gsize i = 0; i < G_N_ELEMENTS (files); i++)
+    {
+      guint8 payload[4];
+      memset (payload, files[i].marker, sizeof (payload));
+      paths[i] = g_build_filename (tmpdir, files[i].filename, NULL);
+      write_hmac_file (paths[i], payload, sizeof (payload));
+    }
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = tmpdir;
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_common (&store, &error);
+
+  g_assert_no_error (error);
+  g_assert_true (ok);
+
+  /* Verify each tag was loaded correctly */
+  for (gsize i = 0; i < G_N_ELEMENTS (files); i++)
+    {
+      gsize len;
+      const guint8 *data = validity_data_get_bytes (&store, files[i].tag, &len);
+      g_assert_nonnull (data);
+      g_assert_cmpuint (len, ==, 4);
+      g_assert_cmpuint (data[0], ==, files[i].marker);
+    }
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  /* Cleanup */
+  validity_data_store_free (&store);
+  for (gsize i = 0; i < G_N_ELEMENTS (files); i++)
+    {
+      g_unlink (paths[i]);
+      g_free (paths[i]);
+      paths[i] = NULL;
+    }
+  g_rmdir (tmpdir);
+}
+
+/* ================================================================
+ * T8.13: Enroll db_write_enable — returns NULL with no loaded data
+ *
+ * Verifies that the enroll/verify path fails gracefully when the
+ * runtime data files haven't been loaded (e.g., package not installed).
+ * ================================================================ */
+static void
+test_data_enroll_dbe_missing (void)
+{
+  /* Create a minimal FpiDeviceValidity with empty data stores */
+  FpiDeviceValidity dev = { 0 };
+  validity_data_store_init (&dev.device_data);
+  validity_data_store_init (&dev.common_data);
+
+  /* db_write_enable is used in enroll, verify (match), and delete flows.
+   * When data files are not installed, it must return NULL gracefully. */
+  gsize len;
+  const guint8 *dbe = validity_db_get_write_enable_blob (&dev, &len);
+  g_assert_null (dbe);
+  g_assert_cmpuint (len, ==, 0);
+
+  /* fwext accessor also returns NULL */
+  const guint8 *fwe = validity_fwext_get_db_write_enable (&dev, &len);
+  g_assert_null (fwe);
+  g_assert_cmpuint (len, ==, 0);
+
+  /* TLS key pointers should be NULL */
+  g_assert_null (dev.tls.password);
+  g_assert_null (dev.tls.gwk_sign);
+  g_assert_null (dev.tls.fw_pubkey_x);
+  g_assert_null (dev.tls.fw_pubkey_y);
+
+  validity_data_store_free (&dev.device_data);
+  validity_data_store_free (&dev.common_data);
+}
+
+/* ================================================================
+ * T8.14: Enroll db_write_enable — returns data when store populated
+ *
+ * Verifies that after loading data files, the consumers can
+ * access the blob through the data store accessors.
+ * ================================================================ */
+static void
+test_data_enroll_dbe_loaded (void)
+{
+  /* Create device with loaded db_write_enable */
+  g_autofree gchar *tmpdir = g_dir_make_tmp ("validity-dbe-XXXXXX", NULL);
+  g_assert_nonnull (tmpdir);
+
+  g_autofree gchar *devdir = g_build_filename (tmpdir, "06cb_009a", NULL);
+  g_assert_cmpint (g_mkdir (devdir, 0755), ==, 0);
+
+  /* Write init.bin (mandatory) and db_write_enable.bin */
+  guint8 init_data[] = { 0x11 };
+  g_autofree gchar *init_path = g_build_filename (devdir, "init.bin", NULL);
+  write_hmac_file (init_path, init_data, sizeof (init_data));
+
+  guint8 dbe_data[] = { 0xDB, 0xE0, 0x01, 0x02, 0x03 };
+  g_autofree gchar *dbe_path =
+    g_build_filename (devdir, "db_write_enable.bin", NULL);
+  write_hmac_file (dbe_path, dbe_data, sizeof (dbe_data));
+
+  FpiDeviceValidity dev = { 0 };
+  validity_data_store_init (&dev.device_data);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = tmpdir;
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_device (&dev.device_data,
+                                            0x06cb, 0x009a, &error);
+  g_assert_no_error (error);
+  g_assert_true (ok);
+
+  /* Now the enroll/verify consumer should find the data */
+  gsize len;
+  const guint8 *dbe = validity_db_get_write_enable_blob (&dev, &len);
+  g_assert_nonnull (dbe);
+  g_assert_cmpuint (len, ==, sizeof (dbe_data));
+  g_assert_cmpmem (dbe, len, dbe_data, sizeof (dbe_data));
+
+  /* fwext accessor should also work */
+  const guint8 *fwe = validity_fwext_get_db_write_enable (&dev, &len);
+  g_assert_nonnull (fwe);
+  g_assert_cmpuint (len, ==, sizeof (dbe_data));
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  validity_data_store_free (&dev.device_data);
+  g_unlink (init_path);
+  g_unlink (dbe_path);
+  g_rmdir (devdir);
+  g_rmdir (tmpdir);
+}
+
+/* ================================================================
+ * T8.15: load_device — corrupt init.bin fails with error
+ *
+ * Verifies that a corrupted data file in the device directory
+ * is detected by HMAC verification and the load is rejected.
+ * ================================================================ */
+static void
+test_data_load_device_corrupt (void)
+{
+  g_autofree gchar *tmpdir = g_dir_make_tmp ("validity-corrupt-XXXXXX", NULL);
+  g_assert_nonnull (tmpdir);
+
+  g_autofree gchar *devdir = g_build_filename (tmpdir, "06cb_009a", NULL);
+  g_assert_cmpint (g_mkdir (devdir, 0755), ==, 0);
+
+  /* Write init.bin with bad HMAC */
+  guint8 bad_file[37];  /* 5 bytes payload + 32 bytes bad HMAC */
+  memset (bad_file, 0xAA, sizeof (bad_file));
+
+  g_autofree gchar *init_path = g_build_filename (devdir, "init.bin", NULL);
+  g_assert_true (g_file_set_contents (init_path, (const gchar *) bad_file,
+                                       sizeof (bad_file), NULL));
+
+  ValidityDataStore store;
+  validity_data_store_init (&store);
+
+  const gchar *saved0 = validity_data_search_paths[0];
+  const gchar *saved1 = validity_data_search_paths[1];
+  validity_data_search_paths[0] = tmpdir;
+  validity_data_search_paths[1] = NULL;
+
+  GError *error = NULL;
+  gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+
+  g_assert_false (ok);
+  g_assert_nonnull (error);
+  /* HMAC failure reports DATA_INVALID */
+  g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_INVALID);
+  g_error_free (error);
+
+  validity_data_search_paths[0] = saved0;
+  validity_data_search_paths[1] = saved1;
+
+  validity_data_store_free (&store);
+  g_unlink (init_path);
+  g_rmdir (devdir);
+  g_rmdir (tmpdir);
+}
 
 /* ================================================================
  * Main
@@ -5073,6 +5674,38 @@ main (int argc, char *argv[])
   /* Real capture program parsing */
   g_test_add_func ("/validity/capture/split-real-prog",
                    test_capture_split_real_prog);
+
+  /* Data loader tests */
+  g_test_add_func ("/validity/data/store-empty",
+                   test_data_store_empty);
+  g_test_add_func ("/validity/data/store-double-free",
+                   test_data_store_double_free);
+  g_test_add_func ("/validity/data/load-valid-hmac",
+                   test_data_load_valid_hmac);
+  g_test_add_func ("/validity/data/load-corrupt-hmac",
+                   test_data_load_corrupt_hmac);
+  g_test_add_func ("/validity/data/load-too-small",
+                   test_data_load_too_small);
+  g_test_add_func ("/validity/data/load-nonexistent",
+                   test_data_load_nonexistent);
+  g_test_add_func ("/validity/data/tag-enum",
+                   test_data_tag_enum);
+  g_test_add_func ("/validity/data/load-device-missing",
+                   test_data_load_device_missing);
+  g_test_add_func ("/validity/data/load-device-missing-init",
+                   test_data_load_device_missing_init);
+  g_test_add_func ("/validity/data/load-device-valid",
+                   test_data_load_device_valid);
+  g_test_add_func ("/validity/data/load-common-missing",
+                   test_data_load_common_missing);
+  g_test_add_func ("/validity/data/load-common-valid",
+                   test_data_load_common_valid);
+  g_test_add_func ("/validity/data/enroll-dbe-missing",
+                   test_data_enroll_dbe_missing);
+  g_test_add_func ("/validity/data/enroll-dbe-loaded",
+                   test_data_enroll_dbe_loaded);
+  g_test_add_func ("/validity/data/load-device-corrupt",
+                   test_data_load_device_corrupt);
 
 
   return g_test_run ();

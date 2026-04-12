@@ -131,9 +131,10 @@ void     validity_fwext_build_write_fw_sig (guint8        partition,
 void     validity_fwext_build_reboot (guint8 *cmd,
                                       gsize  *cmd_len);
 
-const guint8 *validity_fwext_get_db_write_enable (guint16 vid,
-                                                  guint16 pid,
-                                                  gsize  *len);
+typedef struct _FpiDeviceValidity FpiDeviceValidity;
+
+const guint8 *validity_fwext_get_db_write_enable (FpiDeviceValidity *self,
+                                                  gsize             *len);
 
 /* SSM entry point for upload state machine */
 void     validity_fwext_upload_run_state (FpiSsm   *ssm,

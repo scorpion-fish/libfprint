@@ -124,8 +124,14 @@ void validity_pair_serialize_partition (const ValidityPartition *part,
  */
 guint8 *validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
                                                  const ValidityFlashLayout   *layout,
+                                                 const guint8                *partition_sig,
+                                                 gsize                        partition_sig_len,
                                                  const guint8                *client_public_x,
                                                  const guint8                *client_public_y,
+                                                 const guint8                *password,
+                                                 gsize                        password_len,
+                                                 const guint8                *ca_cert,
+                                                 gsize                        ca_cert_len,
                                                  gsize                       *out_len);
 
 /**
@@ -141,6 +147,8 @@ guint8 *validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *fl
  */
 guint8 *validity_pair_make_cert (const guint8 *client_public_x,
                                  const guint8 *client_public_y,
+                                 const guint8 *password,
+                                 gsize         password_len,
                                  gsize        *out_len);
 
 /**
@@ -318,4 +326,6 @@ void validity_pair_run_state (FpiSsm   *ssm,
  * Returns: newly allocated 4096-byte buffer. Free with g_free().
  */
 guint8 *validity_pair_build_tls_flash (const ValidityPairState *state,
+                                       const guint8            *ca_cert,
+                                       gsize                    ca_cert_len,
                                        gsize                   *out_len);

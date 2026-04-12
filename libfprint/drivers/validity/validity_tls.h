@@ -123,6 +123,16 @@ typedef struct
   gboolean secure_rx;
   gboolean secure_tx;
   gboolean keys_loaded;
+
+  /* Runtime data keys (populated from data store during open) */
+  const guint8 *password;       /* TLS password (32 bytes) */
+  gsize         password_len;
+  const guint8 *gwk_sign;       /* GWK signing key (32 bytes) */
+  gsize         gwk_sign_len;
+  const guint8 *fw_pubkey_x;    /* firmware ECDSA public key X (32 bytes) */
+  gsize         fw_pubkey_x_len;
+  const guint8 *fw_pubkey_y;    /* firmware ECDSA public key Y (32 bytes) */
+  gsize         fw_pubkey_y_len;
 } ValidityTlsState;
 
 /* TLS handshake SSM states */

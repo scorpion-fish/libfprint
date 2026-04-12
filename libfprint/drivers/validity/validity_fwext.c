@@ -328,20 +328,12 @@ validity_fwext_build_reboot (guint8 *cmd,
  * ================================================================ */
 
 const guint8 *
-validity_fwext_get_db_write_enable (guint16 vid,
-                                    guint16 pid,
-                                    gsize  *len)
+validity_fwext_get_db_write_enable (FpiDeviceValidity *self,
+                                    gsize             *len)
 {
-  const ValidityDeviceDesc *desc = validity_hal_device_lookup_by_pid (vid, pid);
-
-  if (!desc || !desc->db_write_enable || desc->db_write_enable_len == 0)
-    {
-      *len = 0;
-      return NULL;
-    }
-
-  *len = desc->db_write_enable_len;
-  return desc->db_write_enable;
+  return validity_data_get_bytes (&self->device_data,
+                                  VALIDITY_DATA_DB_WRITE_ENABLE,
+                                  len);
 }
 
 /* ================================================================
@@ -494,18 +486,15 @@ static void
 fwext_send_db_write_enable (FpiSsm            *ssm,
                             FpiDeviceValidity *self)
 {
-  FwextUploadData *ud = fpi_ssm_get_data (ssm);
   gsize dbe_len;
-  const guint8 *dbe = validity_fwext_get_db_write_enable (ud->vid,
-                                                          ud->pid,
-                                                          &dbe_len);
+  const guint8 *dbe = validity_fwext_get_db_write_enable (self, &dbe_len);
 
   if (dbe == NULL || dbe_len == 0)
     {
       fpi_ssm_mark_failed (ssm,
                            fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
-                                                     "No db_write_enable blob for "
-                                                     "%04x:%04x", ud->vid, ud->pid));
+                                                     "No db_write_enable data for "
+                                                     "this device"));
       return;
     }
 
