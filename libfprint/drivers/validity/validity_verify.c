@@ -98,10 +98,9 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
               int_type, transfer->actual_length);
     }
 
-  /* During match wait, type 3 = match found, anything else = no match.
-   * python-validity treats any interrupt type != 3 as "finger not recognized"
-   * and skips cmd 0x60 (get_match_result), going straight to cleanup.
-   * The sensor only sends one interrupt, so waiting for another hangs. */
+  /* Match result: type 3 = match found, anything else = no match.
+   * On no-match, skip cmd 0x60 (get_match_result) and go to cleanup;
+   * the sensor only sends one interrupt per match attempt. */
   if (fpi_ssm_get_cur_state (ssm) == VERIFY_WAIT_MATCH_INT)
     {
       if (int_type == 3)
