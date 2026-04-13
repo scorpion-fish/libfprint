@@ -98,16 +98,24 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
               int_type, transfer->actual_length);
     }
 
-  /* During match wait, type 3 = match found, type 5 = no match */
+  /* During match wait, type 3 = match found, anything else = no match.
+   * python-validity treats any interrupt type != 3 as "finger not recognized"
+   * and skips cmd 0x60 (get_match_result), going straight to cleanup.
+   * The sensor only sends one interrupt, so waiting for another hangs. */
   if (fpi_ssm_get_cur_state (ssm) == VERIFY_WAIT_MATCH_INT)
     {
-      if (int_type == 3 || int_type == 5)
+      if (int_type == 3)
         {
           fpi_ssm_next_state (ssm);
           return;
         }
-      /* Not ready yet, keep waiting */
-      goto read_again;
+
+      /* No match — clear any stale result and skip to cleanup */
+      fp_info ("Match interrupt type=%d: no match", int_type);
+      g_clear_pointer (&self->bulk_data, g_free);
+      self->bulk_data_len = 0;
+      fpi_ssm_jump_to_state (ssm, VERIFY_CLEANUP);
+      return;
     }
 
   /* During finger wait: type 2 = finger down */
