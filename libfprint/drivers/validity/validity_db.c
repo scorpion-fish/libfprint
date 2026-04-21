@@ -89,13 +89,6 @@ validity_record_children_clear (ValidityRecordChildren *children)
  * The caller must g_free() the result.
  * ================================================================ */
 
-/* cmd 0x45: DB info */
-guint8 *
-validity_db_build_cmd_info (gsize *out_len)
-{
-  return validity_pack_new (out_len, "b", VCSFW_CMD_DB_INFO);
-}
-
 /* cmd 0x4B: Get user storage
  * Format: 0x4B | dbid(2LE) | name_len(2LE) | name(NUL-terminated) */
 guint8 *
@@ -122,42 +115,6 @@ validity_db_build_cmd_get_user (guint16 dbid,
 {
   return validity_pack_new (out_len, "bhhh",
                             VCSFW_CMD_GET_USER, dbid, 0, 0);
-}
-
-/* cmd 0x4A: Lookup user by identity within a storage
- * Format: 0x4A | 0(2LE) | storage_dbid(2LE) | identity_len(2LE) | identity */
-guint8 *
-validity_db_build_cmd_lookup_user (guint16       storage_dbid,
-                                   const guint8 *identity,
-                                   gsize         identity_len,
-                                   gsize        *out_len)
-{
-  return validity_pack_new (out_len, "bhhhd",
-                            VCSFW_CMD_GET_USER,
-                            0,                            /* dbid = 0 (lookup by identity) */
-                            (int) storage_dbid,
-                            (int) identity_len,
-                            identity, identity_len);
-}
-
-/* cmd 0x49: Get record value
-* Format: 0x49 | dbid(2LE) */
-guint8 *
-validity_db_build_cmd_get_record_value (guint16 dbid,
-                                        gsize  *out_len)
-{
-  return validity_pack_new (out_len, "bh",
-                            VCSFW_CMD_GET_RECORD_VALUE, dbid);
-}
-
-/* cmd 0x46: Get record children
- * Format: 0x46 | dbid(2LE) */
-guint8 *
-validity_db_build_cmd_get_record_children (guint16 dbid,
-                                           gsize  *out_len)
-{
-  return validity_pack_new (out_len, "bh",
-                            VCSFW_CMD_GET_RECORD_CHILDREN, dbid);
 }
 
 /* cmd 0x47: New record
@@ -206,17 +163,6 @@ validity_db_build_cmd_create_enrollment (gboolean start,
                             (guint32) (start ? 1 : 0));
 }
 
-/* cmd 0x68: Enrollment update start
- * PY format: pack('<BLL', 0x68, key, 0) → 9 bytes: 0x68, key(4LE), 0(4LE) */
-guint8 *
-validity_db_build_cmd_enrollment_update_start (guint32 key,
-                                               gsize  *out_len)
-{
-  return validity_pack_new (out_len, "bww",
-                            VCSFW_CMD_ENROLLMENT_UPDATE_START,
-                            key, (guint32) 0);
-}
-
 /* cmd 0x6B: Enrollment update (with template data)
  * Format: 0x6B | prev_data */
 guint8 *
@@ -229,58 +175,6 @@ validity_db_build_cmd_enrollment_update (const guint8 *prev_data,
                             prev_data, prev_len);
 }
 
-/* cmd 0x51: Get program status
- * Format: 0x51 | flags(4bytes)
- * extended=FALSE: 00000000, extended=TRUE: 00200000 */
-guint8 *
-validity_db_build_cmd_get_prg_status (gboolean extended,
-                                      gsize   *out_len)
-{
-  return validity_pack_new (out_len, "bw",
-                            VCSFW_CMD_GET_PRG_STATUS,
-                            (guint32) (extended ? 0x2000 : 0));
-}
-
-/* cmd 0x04: Capture stop */
-guint8 *
-validity_db_build_cmd_capture_stop (gsize *out_len)
-{
-  return validity_pack_new (out_len, "b", VCSFW_CMD_CAPTURE_STOP);
-}
-
-/* cmd 0x5E: Match finger
- * Format: 0x5E | type(1) | 0xFF | stg_id(2LE) | usr_id(2LE) | 1(2LE) | 0(2LE) | 0(2LE)
- * type=2 matches against any storage/user */
-guint8 *
-validity_db_build_cmd_match_finger (gsize *out_len)
-{
-  return validity_pack_new (out_len, "bbbhhhhh",
-                            VCSFW_CMD_MATCH_FINGER,
-                            0x02,  /* match type: match against any storage/user */
-                            0xFF,  /* match against all subtypes */
-                            0,     /* stg_id = any */
-                            0,     /* usr_id = any */
-                            1,     /* unknown, always 1 */
-                            0, 0);
-}
-
-/* cmd 0x60: Get match result
- * Format: 0x60 | 00000000 */
-guint8 *
-validity_db_build_cmd_get_match_result (gsize *out_len)
-{
-  return validity_pack_new (out_len, "bw",
-                            VCSFW_CMD_GET_MATCH_RESULT, (guint32) 0);
-}
-
-/* cmd 0x62: Match cleanup
- * Format: 0x62 | 00000000 */
-guint8 *
-validity_db_build_cmd_match_cleanup (gsize *out_len)
-{
-  return validity_pack_new (out_len, "bw",
-                            VCSFW_CMD_MATCH_CLEANUP, (guint32) 0);
-}
 
 /* ================================================================
  * Response parsers

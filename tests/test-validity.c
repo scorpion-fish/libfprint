@@ -33,6 +33,7 @@
 #include "drivers/validity/validity_sensor.h"
 #include "drivers/validity/validity_fwext.h"
 #include "drivers/validity/vcsfw_protocol.h"
+#include "drivers/validity/validity_pack.h"
 #include "drivers/validity/validity_db.h"
 #include "drivers/validity/validity_capture.h"
 #include "drivers/validity/validity_tls.h"
@@ -1408,7 +1409,7 @@ static void
 test_cmd_db_info (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_info (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "b", VCSFW_CMD_DB_INFO);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 1);
@@ -1482,8 +1483,13 @@ test_cmd_lookup_user (void)
 {
   gsize len;
   guint8 identity[] = { 0x01, 0x02, 0x03, 0x04 };
-  g_autofree guint8 *cmd = validity_db_build_cmd_lookup_user (
-    0x0003, identity, sizeof (identity), &len);
+  g_autofree guint8 *cmd = validity_pack_new (
+    &len, "bhhhd",
+    VCSFW_CMD_GET_USER,
+    (guint16) 0,                     /* dbid = 0 → lookup by name */
+    (guint16) 0x0003,                /* storage */
+    (guint16) sizeof (identity),     /* identity_len */
+    identity, (gsize) sizeof (identity));
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 7 + sizeof (identity));
@@ -1569,7 +1575,10 @@ static void
 test_cmd_enrollment_update_start (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_enrollment_update_start (0x12345678, &len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bww",
+                                              VCSFW_CMD_ENROLLMENT_UPDATE_START,
+                                              (guint32) 0x12345678,
+                                              (guint32) 0);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 9);
@@ -1587,7 +1596,9 @@ static void
 test_cmd_match_finger (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_match_finger (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bbbhhhhh",
+                                              VCSFW_CMD_MATCH_FINGER,
+                                              0x02, 0xFF, 0, 0, 1, 0, 0);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 13);
@@ -1610,7 +1621,9 @@ static void
 test_cmd_get_match_result (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_get_match_result (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bw",
+                                              VCSFW_CMD_GET_MATCH_RESULT,
+                                              (guint32) 0);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 5);
@@ -1631,7 +1644,9 @@ static void
 test_cmd_match_cleanup (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_match_cleanup (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bw",
+                                              VCSFW_CMD_MATCH_CLEANUP,
+                                              (guint32) 0);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 5);
@@ -1648,7 +1663,9 @@ test_cmd_get_prg_status (void)
 {
   gsize len;
 
-  g_autofree guint8 *normal = validity_db_build_cmd_get_prg_status (FALSE, &len);
+  g_autofree guint8 *normal = validity_pack_new (&len, "bw",
+                                                 VCSFW_CMD_GET_PRG_STATUS,
+                                                 (guint32) 0);
 
   g_assert_cmpuint (len, ==, 5);
   g_assert_cmpuint (normal[0], ==, VCSFW_CMD_GET_PRG_STATUS);
@@ -1658,7 +1675,9 @@ test_cmd_get_prg_status (void)
   g_assert_cmpuint (normal[3], ==, 0);
   g_assert_cmpuint (normal[4], ==, 0);
 
-  g_autofree guint8 *ext = validity_db_build_cmd_get_prg_status (TRUE, &len);
+  g_autofree guint8 *ext = validity_pack_new (&len, "bw",
+                                              VCSFW_CMD_GET_PRG_STATUS,
+                                              (guint32) 0x00002000);
   g_assert_cmpuint (len, ==, 5);
   g_assert_cmpuint (ext[0], ==, VCSFW_CMD_GET_PRG_STATUS);
   /* Extended: 00200000 LE */
@@ -1677,7 +1696,8 @@ static void
 test_cmd_capture_stop (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_capture_stop (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "b",
+                                              VCSFW_CMD_CAPTURE_STOP);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 1);
@@ -2065,7 +2085,9 @@ static void
 test_cmd_get_record_value (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_get_record_value (0x5678, &len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bh",
+                                              VCSFW_CMD_GET_RECORD_VALUE,
+                                              (guint16) 0x5678);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 3);
@@ -2082,7 +2104,9 @@ static void
 test_cmd_get_record_children (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_get_record_children (0x1234, &len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bh",
+                                              VCSFW_CMD_GET_RECORD_CHILDREN,
+                                              (guint16) 0x1234);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 3);
@@ -2477,7 +2501,9 @@ static void
 test_match_finger_size (void)
 {
   gsize len;
-  g_autofree guint8 *cmd = validity_db_build_cmd_match_finger (&len);
+  g_autofree guint8 *cmd = validity_pack_new (&len, "bbbhhhhh",
+                                              VCSFW_CMD_MATCH_FINGER,
+                                              0x02, 0xFF, 0, 0, 1, 0, 0);
 
   g_assert_nonnull (cmd);
   g_assert_cmpuint (len, ==, 13);

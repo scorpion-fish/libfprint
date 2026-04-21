@@ -365,18 +365,6 @@ verify_capture_recv (FpiSsm            *ssm,
 }
 
 static void
-verify_match_start (FpiSsm            *ssm,
-                    FpiDeviceValidity *self)
-{
-  /* cmd 0x5E: match_finger */
-  gsize cmd_len;
-  guint8 *cmd = validity_db_build_cmd_match_finger (&cmd_len);
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-  g_free (cmd);
-}
-
-static void
 verify_match_start_recv (FpiSsm            *ssm,
                          FpiDeviceValidity *self)
 {
@@ -389,18 +377,6 @@ verify_match_start_recv (FpiSsm            *ssm,
       return;
     }
   fpi_ssm_next_state (ssm);
-}
-
-static void
-verify_get_result (FpiSsm            *ssm,
-                   FpiDeviceValidity *self)
-{
-  /* cmd 0x60: get_match_result */
-  gsize cmd_len;
-  guint8 *cmd = validity_db_build_cmd_get_match_result (&cmd_len);
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-  g_free (cmd);
 }
 
 static void
@@ -428,58 +404,6 @@ verify_get_result_recv (FpiSsm            *ssm,
 }
 
 static void
-verify_cleanup (FpiSsm            *ssm,
-                FpiDeviceValidity *self)
-{
-  /* cmd 0x62: match_cleanup */
-  gsize cmd_len;
-  guint8 *cmd = validity_db_build_cmd_match_cleanup (&cmd_len);
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-  g_free (cmd);
-}
-
-static void
-verify_led_on (FpiSsm            *ssm,
-               FpiDeviceValidity *self)
-{
-  gsize cmd_len;
-  const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
-verify_get_prg_status (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-  /* cmd 0x51: get_prg_status2 (after scan complete, before capture stop) */
-  const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-verify_capture_stop (FpiSsm            *ssm,
-                     FpiDeviceValidity *self)
-{
-  /* cmd 0x04: capture stop/cleanup */
-  const guint8 cmd[] = { 0x04 };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-verify_led_off (FpiSsm            *ssm,
-                FpiDeviceValidity *self)
-{
-  gsize cmd_len;
-  const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
 verify_run_state (FpiSsm   *ssm,
                   FpDevice *dev)
 {
@@ -488,7 +412,11 @@ verify_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case VERIFY_LED_ON:
-      verify_led_on (ssm, self);
+      {
+        gsize cmd_len;
+        const guint8 *cmd = validity_capture_glow_start_cmd (&cmd_len);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+      }
       break;
 
     case VERIFY_LED_ON_RECV:
@@ -516,7 +444,10 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_GET_PRG_STATUS:
-      verify_get_prg_status (ssm, self);
+      {
+        const guint8 cmd[] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
       break;
 
     case VERIFY_GET_PRG_STATUS_RECV:
@@ -525,7 +456,10 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_CAPTURE_STOP:
-      verify_capture_stop (ssm, self);
+      {
+        const guint8 cmd[] = { 0x04 };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
       break;
 
     case VERIFY_CAPTURE_STOP_RECV:
@@ -534,7 +468,14 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_MATCH_START:
-      verify_match_start (ssm, self);
+      {
+        gsize cmd_len;
+        guint8 *cmd = validity_pack_new (&cmd_len, "bbbhhhhh",
+                                         VCSFW_CMD_MATCH_FINGER,
+                                         0x02, 0xFF, 0, 0, 1, 0, 0);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        g_free (cmd);
+      }
       break;
 
     case VERIFY_MATCH_START_RECV:
@@ -547,7 +488,14 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_GET_RESULT:
-      verify_get_result (ssm, self);
+      {
+        gsize cmd_len;
+        guint8 *cmd = validity_pack_new (&cmd_len, "bw",
+                                         VCSFW_CMD_GET_MATCH_RESULT,
+                                         (guint32) 0);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        g_free (cmd);
+      }
       break;
 
     case VERIFY_GET_RESULT_RECV:
@@ -555,7 +503,14 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_CLEANUP:
-      verify_cleanup (ssm, self);
+      {
+        gsize cmd_len;
+        guint8 *cmd = validity_pack_new (&cmd_len, "bw",
+                                         VCSFW_CMD_MATCH_CLEANUP,
+                                         (guint32) 0);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+        g_free (cmd);
+      }
       break;
 
     case VERIFY_CLEANUP_RECV:
@@ -564,7 +519,11 @@ verify_run_state (FpiSsm   *ssm,
       break;
 
     case VERIFY_LED_OFF:
-      verify_led_off (ssm, self);
+      {
+        gsize cmd_len;
+        const guint8 *cmd = validity_capture_glow_end_cmd (&cmd_len);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+      }
       break;
 
     case VERIFY_LED_OFF_RECV:

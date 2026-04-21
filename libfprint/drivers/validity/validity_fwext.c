@@ -353,46 +353,6 @@ fwext_upload_data_free (gpointer data)
 
 
 static void
-fwext_send_write_hw_reg (FpiSsm            *ssm,
-                         FpiDeviceValidity *self)
-{
-  guint8 cmd[10];
-  gsize cmd_len;
-
-  validity_fwext_build_write_hw_reg32 (FWEXT_HW_REG_WRITE_ADDR,
-                                       FWEXT_HW_REG_WRITE_VALUE,
-                                       cmd, &cmd_len);
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
-fwext_recv_write_hw_reg (FpiSsm            *ssm,
-                         FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                     "WRITE_HW_REG failed: status=0x%04x",
-                                                     self->cmd_response_status));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
-}
-
-static void
-fwext_send_read_hw_reg (FpiSsm            *ssm,
-                        FpiDeviceValidity *self)
-{
-  guint8 cmd[6];
-  gsize cmd_len;
-
-  validity_fwext_build_read_hw_reg32 (FWEXT_HW_REG_READ_ADDR,
-                                      cmd, &cmd_len);
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
 fwext_recv_read_hw_reg (FpiSsm            *ssm,
                         FpiDeviceValidity *self)
 {
@@ -485,22 +445,6 @@ fwext_send_db_write_enable (FpiSsm            *ssm,
 }
 
 static void
-fwext_recv_db_write_enable (FpiSsm            *ssm,
-                            FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                     "db_write_enable failed: "
-                                                     "status=0x%04x",
-                                                     self->cmd_response_status));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
-}
-
-static void
 fwext_send_write_chunk (FpiSsm            *ssm,
                         FpiDeviceValidity *self)
 {
@@ -526,22 +470,6 @@ fwext_send_write_chunk (FpiSsm            *ssm,
   ud->write_offset += chunk_size;
 
   vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
-fwext_recv_write_chunk (FpiSsm            *ssm,
-                        FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                     "WRITE_FLASH chunk failed: "
-                                                     "status=0x%04x",
-                                                     self->cmd_response_status));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
 }
 
 static void
@@ -591,22 +519,6 @@ fwext_send_write_signature (FpiSsm            *ssm,
 }
 
 static void
-fwext_recv_write_signature (FpiSsm            *ssm,
-                            FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                                     "WRITE_FW_SIG failed: "
-                                                     "status=0x%04x",
-                                                     self->cmd_response_status));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
-}
-
-static void
 fwext_recv_verify (FpiSsm            *ssm,
                    FpiDeviceValidity *self)
 {
@@ -629,49 +541,6 @@ fwext_recv_verify (FpiSsm            *ssm,
   fpi_ssm_next_state (ssm);
 }
 
-static void
-fwext_send_reboot (FpiSsm            *ssm,
-                   FpiDeviceValidity *self)
-{
-  guint8 cmd[3];
-  gsize cmd_len;
-
-  validity_fwext_build_reboot (cmd, &cmd_len);
-
-  fp_info ("FWEXT: Rebooting sensor to activate new firmware");
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-}
-
-static void
-fwext_recv_reboot (FpiSsm            *ssm,
-                   FpiDeviceValidity *self)
-{
-  /* Sensor will disconnect and re-enumerate on USB.
-   * We mark SSM completed -- the caller (open sequence)
-   * handles the post-reboot re-init. */
-  fp_info ("FWEXT: Reboot sent. Device will re-enumerate.");
-  fpi_ssm_mark_completed (ssm);
-}
-
-static void
-fwext_send_cleanup (FpiSsm            *ssm,
-                    FpiDeviceValidity *self)
-{
-  guint8 cmd[] = { VCSFW_CMD_CLEANUP };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-fwext_send_verify (FpiSsm            *ssm,
-                   FpiDeviceValidity *self)
-{
-  guint8 cmd[] = { VCSFW_CMD_GET_FW_INFO, FWEXT_PARTITION };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
 void
 validity_fwext_upload_run_state (FpiSsm   *ssm,
                                  FpDevice *dev)
@@ -681,15 +550,36 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case FWEXT_SEND_WRITE_HW_REG:
-      fwext_send_write_hw_reg (ssm, self);
+      {
+        guint8 cmd[10];
+        gsize cmd_len;
+        validity_fwext_build_write_hw_reg32 (FWEXT_HW_REG_WRITE_ADDR,
+                                             FWEXT_HW_REG_WRITE_VALUE,
+                                             cmd, &cmd_len);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+      }
       break;
 
     case FWEXT_RECV_WRITE_HW_REG:
-      fwext_recv_write_hw_reg (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                         "WRITE_HW_REG failed: status=0x%04x",
+                                                         self->cmd_response_status));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case FWEXT_SEND_READ_HW_REG:
-      fwext_send_read_hw_reg (ssm, self);
+      {
+        guint8 cmd[6];
+        gsize cmd_len;
+        validity_fwext_build_read_hw_reg32 (FWEXT_HW_REG_READ_ADDR,
+                                            cmd, &cmd_len);
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+      }
       break;
 
     case FWEXT_RECV_READ_HW_REG:
@@ -705,7 +595,16 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       break;
 
     case FWEXT_RECV_DB_WRITE_ENABLE:
-      fwext_recv_db_write_enable (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                         "db_write_enable failed: "
+                                                         "status=0x%04x",
+                                                         self->cmd_response_status));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case FWEXT_SEND_WRITE_CHUNK:
@@ -713,11 +612,23 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       break;
 
     case FWEXT_RECV_WRITE_CHUNK:
-      fwext_recv_write_chunk (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                         "WRITE_FLASH chunk failed: "
+                                                         "status=0x%04x",
+                                                         self->cmd_response_status));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case FWEXT_SEND_CLEANUP:
-      fwext_send_cleanup (ssm, self);
+      {
+        guint8 cmd[] = { VCSFW_CMD_CLEANUP };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
       break;
 
     case FWEXT_RECV_CLEANUP:
@@ -729,11 +640,23 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       break;
 
     case FWEXT_RECV_WRITE_SIGNATURE:
-      fwext_recv_write_signature (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                                         "WRITE_FW_SIG failed: "
+                                                         "status=0x%04x",
+                                                         self->cmd_response_status));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case FWEXT_SEND_VERIFY:
-      fwext_send_verify (ssm, self);
+      {
+        guint8 cmd[] = { VCSFW_CMD_GET_FW_INFO, FWEXT_PARTITION };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+      }
       break;
 
     case FWEXT_RECV_VERIFY:
@@ -741,11 +664,18 @@ validity_fwext_upload_run_state (FpiSsm   *ssm,
       break;
 
     case FWEXT_SEND_REBOOT:
-      fwext_send_reboot (ssm, self);
+      {
+        guint8 cmd[3];
+        gsize cmd_len;
+        validity_fwext_build_reboot (cmd, &cmd_len);
+        fp_info ("FWEXT: Rebooting sensor to activate new firmware");
+        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
+      }
       break;
 
     case FWEXT_RECV_REBOOT:
-      fwext_recv_reboot (ssm, self);
+      fp_info ("FWEXT: Reboot sent. Device will re-enumerate.");
+      fpi_ssm_mark_completed (ssm);
       break;
     }
 }

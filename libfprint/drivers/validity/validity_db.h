@@ -160,9 +160,6 @@ gboolean validity_parse_match_result (const guint8        *data,
  * All returned buffers are g_malloc'd and must be g_free'd by caller.
  * ================================================================ */
 
-/* cmd 0x45: DB info */
-guint8 *validity_db_build_cmd_info (gsize *out_len);
-
 /* cmd 0x4B: Get user storage by name */
 guint8 *validity_db_build_cmd_get_user_storage (const gchar *name,
                                                 gsize       *out_len);
@@ -170,20 +167,6 @@ guint8 *validity_db_build_cmd_get_user_storage (const gchar *name,
 /* cmd 0x4A: Get user by dbid */
 guint8 *validity_db_build_cmd_get_user (guint16 dbid,
                                         gsize  *out_len);
-
-/* cmd 0x4A: Lookup user by identity within a storage */
-guint8 *validity_db_build_cmd_lookup_user (guint16       storage_dbid,
-                                           const guint8 *identity,
-                                           gsize         identity_len,
-                                           gsize        *out_len);
-
-/* cmd 0x49: Get record value */
-guint8 *validity_db_build_cmd_get_record_value (guint16 dbid,
-                                                gsize  *out_len);
-
-/* cmd 0x46: Get record children */
-guint8 *validity_db_build_cmd_get_record_children (guint16 dbid,
-                                                   gsize  *out_len);
 
 /* cmd 0x47: New record */
 guint8 *validity_db_build_cmd_new_record (guint16       parent,
@@ -267,34 +250,14 @@ void validity_record_children_clear (ValidityRecordChildren *children);
 guint8 *validity_db_build_cmd_create_enrollment (gboolean start,
                                                  gsize   *out_len);
 
-/* cmd 0x68: Enrollment update start */
-guint8 *validity_db_build_cmd_enrollment_update_start (guint32 key,
-                                                       gsize  *out_len);
-
 /* cmd 0x6B: Enrollment update (with template data) */
 guint8 *validity_db_build_cmd_enrollment_update (const guint8 *prev_data,
                                                  gsize         prev_len,
                                                  gsize        *out_len);
 
-/* cmd 0x51: Get program status */
-guint8 *validity_db_build_cmd_get_prg_status (gboolean extended,
-                                              gsize   *out_len);
-
-/* cmd 0x04: Capture stop */
-guint8 *validity_db_build_cmd_capture_stop (gsize *out_len);
-
 /* ================================================================
- * Match commands
+ * Match commands (inlined at call sites in verify/enroll SSMs)
  * ================================================================ */
-
-/* cmd 0x5E: Match finger */
-guint8 *validity_db_build_cmd_match_finger (gsize *out_len);
-
-/* cmd 0x60: Get match result */
-guint8 *validity_db_build_cmd_get_match_result (gsize *out_len);
-
-/* cmd 0x62: Match cleanup */
-guint8 *validity_db_build_cmd_match_cleanup (gsize *out_len);
 
 /* ================================================================
  * db_write_enable blob access

@@ -656,23 +656,6 @@ pair_check_needed (FpiSsm            *ssm,
 }
 
 static void
-pair_verify_tls_send (FpiSsm            *ssm,
-                      FpiDeviceValidity *self)
-{
-  /* Read flash partition 1 (TLS cert store) to verify keys exist */
-  guint8 cmd[13];
-
-  validity_pack (cmd, sizeof (cmd), "bbbhww",
-                 VCSFW_CMD_READ_FLASH,
-                 (guint8) 0x01,   /* partition */
-                 (guint8) 0x01,   /* access flag */
-                 (guint16) 0x0000,
-                 (guint32) 0x0000,
-                 (guint32) 0x1000);
-  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
 pair_verify_tls_recv (FpiSsm            *ssm,
                       FpiDeviceValidity *self)
 {
@@ -768,21 +751,6 @@ pair_send_reset_blob (FpiSsm            *ssm,
     }
 
   vcsfw_cmd_send (self, ssm, reset_data, reset_len, NULL);
-}
-
-static void
-pair_send_reset_blob_recv (FpiSsm            *ssm,
-                           FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fp_warn ("reset_blob failed: status=0x%04x",
-               self->cmd_response_status);
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
 }
 
 static void
@@ -938,62 +906,6 @@ pair_partition_flash_recv (FpiSsm            *ssm,
 }
 
 static void
-pair_factory_reset_send (FpiSsm            *ssm,
-                         FpiDeviceValidity *self)
-{
-  /* CMD 0x10 + 0x61 zero bytes: wipes flash partition table.
-   * python-validity: usb.cmd(b'\x10' + b'\0' * 0x61) */
-  guint8 cmd[98];
-  FpiByteWriter writer;
-
-  fpi_byte_writer_init_with_data (&writer, cmd, sizeof (cmd), FALSE);
-  fpi_byte_writer_put_uint8 (&writer, 0x10);
-  fpi_byte_writer_fill (&writer, 0, sizeof (cmd) - 1);
-  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_factory_reset_recv (FpiSsm            *ssm,
-                         FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    fp_warn ("Factory reset cmd 0x10 status=0x%04x",
-             self->cmd_response_status);
-  else
-    fp_info ("Factory reset complete — rebooting sensor");
-
-  /* Reboot; next device open will pair from clean state */
-  fpi_ssm_jump_to_state (ssm, PAIR_REBOOT_SEND);
-}
-
-static void
-pair_cmd50_send (FpiSsm            *ssm,
-                 FpiDeviceValidity *self)
-{
-  /* CMD 0x50: get ECDH server parameters
-   * python-validity: usb.cmd(unhex('50')) */
-  guint8 cmd[] = { VCSFW_CMD_GET_ECDH };
-
-  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_cmd50_recv (FpiSsm            *ssm,
-                 FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fp_warn ("CMD 0x50 failed: status=0x%04x",
-               self->cmd_response_status);
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-      return;
-    }
-
-  fpi_ssm_next_state (ssm);
-}
-
-static void
 pair_cmd50_process (FpiSsm            *ssm,
                     FpiDeviceValidity *self)
 {
@@ -1137,31 +1049,6 @@ pair_cmd50_process (FpiSsm            *ssm,
   fpi_ssm_next_state (ssm);
 }
 
-static void
-pair_cleanups_send (FpiSsm            *ssm,
-                    FpiDeviceValidity *self)
-{
-  /* CMD 0x1a: call_cleanups after CMD 0x50
-   * python-validity: call_cleanups() in finally block */
-  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-
-  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_cleanups_recv (FpiSsm            *ssm,
-                    FpiDeviceValidity *self)
-{
-  /* Ignore "nothing to commit" (0x0491) status */
-  if (self->cmd_response_status != VCSFW_STATUS_OK &&
-      self->cmd_response_status != 0x0491)
-    fp_warn ("cleanups failed: status=0x%04x",
-             self->cmd_response_status);
-  fpi_ssm_next_state (ssm);
-
-  return;
-}
-
 /* ---- Phase 2: TLS handshake ---- */
 
 static void
@@ -1209,47 +1096,6 @@ pair_erase_dbe_send (FpiSsm            *ssm,
       return;
     }
   vcsfw_tls_cmd_send (self, ssm, dbe_data, dbe_len, NULL);
-}
-
-static void
-pair_erase_send (FpiSsm            *ssm,
-                 FpiDeviceValidity *self)
-{
-  ValidityPairState *ps = &self->pair_state;
-
-  /* CMD 0x3f: erase partition */
-  guint8 cmd[2];
-
-  validity_pack (cmd, sizeof (cmd), "bb",
-                 VCSFW_CMD_ERASE_FLASH,
-                 pair_erase_partition_ids[ps->erase_step]);
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_erase_recv (FpiSsm            *ssm,
-                 FpiDeviceValidity *self)
-{
-  ValidityPairState *ps = &self->pair_state;
-
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    fp_warn ("erase partition %u failed: status=0x%04x",
-             pair_erase_partition_ids[ps->erase_step],
-             self->cmd_response_status);
-  fpi_ssm_next_state (ssm);
-}
-
-static void
-pair_erase_clean_recv (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-
-  /* Ignore "nothing to commit" */
-  if (self->cmd_response_status != VCSFW_STATUS_OK &&
-      self->cmd_response_status != 0x0491)
-    fp_warn ("post-erase cleanups status=0x%04x",
-             self->cmd_response_status);
-  fpi_ssm_next_state (ssm);
 }
 
 static void
@@ -1326,34 +1172,6 @@ pair_write_flash_send (FpiSsm            *ssm,
   g_free (cmd);
 }
 
-static void
-pair_write_flash_recv (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK)
-    {
-      fp_warn ("write_flash failed: status=0x%04x",
-               self->cmd_response_status);
-      fpi_ssm_mark_failed (ssm,
-                           fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
-      return;
-    }
-  fpi_ssm_next_state (ssm);
-}
-
-static void
-pair_write_clean_recv (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-  if (self->cmd_response_status != VCSFW_STATUS_OK &&
-      self->cmd_response_status != 0x0491)
-    fp_warn ("post-write cleanups status=0x%04x",
-             self->cmd_response_status);
-  fpi_ssm_next_state (ssm);
-
-  return;
-}
-
 /* ---- Phase 5: Reboot ---- */
 static void
 pair_reboot_send (FpiSsm            *ssm,
@@ -1369,35 +1187,6 @@ pair_reboot_send (FpiSsm            *ssm,
   vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
 }
 
-static void
-pair_get_flash_info (FpiSsm            *ssm,
-                     FpiDeviceValidity *self)
-{
-  /* CMD 0x3e: GET_FLASH_INFO — ask how many partitions exist */
-  guint8 cmd[] = { VCSFW_CMD_GET_FLASH_INFO };
-
-  vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_erase_clean_send (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-  /* CMD 0x1a: call_cleanups after erase */
-  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
-static void
-pair_write_clean_send (FpiSsm            *ssm,
-                       FpiDeviceValidity *self)
-{
-  guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
-
-  vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
-}
-
 void
 validity_pair_run_state (FpiSsm   *ssm,
                          FpDevice *dev)
@@ -1407,8 +1196,11 @@ validity_pair_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case PAIR_GET_FLASH_INFO:
-      pair_get_flash_info (ssm, self);
-      break;
+      {
+        guint8 cmd[] = { VCSFW_CMD_GET_FLASH_INFO };
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_GET_FLASH_INFO_RECV:
       /* Response already in self->cmd_response_* from vcsfw_cmd_send sub-SSM.
@@ -1421,8 +1213,18 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_VERIFY_TLS_SEND:
-      pair_verify_tls_send (ssm, self);
-      break;
+      {
+        guint8 cmd[13];
+        validity_pack (cmd, sizeof (cmd), "bbbhww",
+                       VCSFW_CMD_READ_FLASH,
+                       (guint8) 0x01,
+                       (guint8) 0x01,
+                       (guint16) 0x0000,
+                       (guint32) 0x0000,
+                       (guint32) 0x1000);
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_VERIFY_TLS_RECV:
       pair_verify_tls_recv (ssm, self);
@@ -1433,7 +1235,15 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_SEND_RESET_BLOB_RECV:
-      pair_send_reset_blob_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fp_warn ("reset_blob failed: status=0x%04x",
+                   self->cmd_response_status);
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case PAIR_GENERATE_KEYS:
@@ -1449,19 +1259,42 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_FACTORY_RESET_SEND:
-      pair_factory_reset_send (ssm, self);
-      break;
+      {
+        guint8 cmd[98];
+        FpiByteWriter writer;
+        fpi_byte_writer_init_with_data (&writer, cmd, sizeof (cmd), FALSE);
+        fpi_byte_writer_put_uint8 (&writer, 0x10);
+        fpi_byte_writer_fill (&writer, 0, sizeof (cmd) - 1);
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_FACTORY_RESET_RECV:
-      pair_factory_reset_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        fp_warn ("Factory reset cmd 0x10 status=0x%04x",
+                 self->cmd_response_status);
+      else
+        fp_info ("Factory reset complete — rebooting sensor");
+      fpi_ssm_jump_to_state (ssm, PAIR_REBOOT_SEND);
       break;
 
     case PAIR_CMD50_SEND:
-      pair_cmd50_send (ssm, self);
-      break;
+      {
+        guint8 cmd[] = { VCSFW_CMD_GET_ECDH };
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_CMD50_RECV:
-      pair_cmd50_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fp_warn ("CMD 0x50 failed: status=0x%04x",
+                   self->cmd_response_status);
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case PAIR_CMD50_PROCESS:
@@ -1469,11 +1302,19 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_CLEANUPS_SEND:
-      pair_cleanups_send (ssm, self);
-      break;
+      {
+        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+        vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_CLEANUPS_RECV:
-      pair_cleanups_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK &&
+          self->cmd_response_status != 0x0491)
+        fp_warn ("cleanups failed: status=0x%04x",
+                 self->cmd_response_status);
+      fpi_ssm_next_state (ssm);
+      break;
 
     case PAIR_TLS_HANDSHAKE:
       pair_tls_handshake (ssm, self);
@@ -1488,19 +1329,40 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_ERASE_SEND:
-      pair_erase_send (ssm, self);
-      break;
+      {
+        ValidityPairState *ps = &self->pair_state;
+        guint8 cmd[2];
+        validity_pack (cmd, sizeof (cmd), "bb",
+                       VCSFW_CMD_ERASE_FLASH,
+                       pair_erase_partition_ids[ps->erase_step]);
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_ERASE_RECV:
-      pair_erase_recv (ssm, self);
-      break;
+      {
+        ValidityPairState *ps = &self->pair_state;
+        if (self->cmd_response_status != VCSFW_STATUS_OK)
+          fp_warn ("erase partition %u failed: status=0x%04x",
+                   pair_erase_partition_ids[ps->erase_step],
+                   self->cmd_response_status);
+        fpi_ssm_next_state (ssm);
+        break;
+      }
 
     case PAIR_ERASE_CLEAN_SEND:
-      pair_erase_clean_send (ssm, self);
-      break;
+      {
+        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_ERASE_CLEAN_RECV:
-      pair_erase_clean_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK &&
+          self->cmd_response_status != 0x0491)
+        fp_warn ("post-erase cleanups status=0x%04x",
+                 self->cmd_response_status);
+      fpi_ssm_next_state (ssm);
       break;
 
     case PAIR_ERASE_LOOP:
@@ -1519,15 +1381,31 @@ validity_pair_run_state (FpiSsm   *ssm,
       break;
 
     case PAIR_WRITE_FLASH_RECV:
-      pair_write_flash_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK)
+        {
+          fp_warn ("write_flash failed: status=0x%04x",
+                   self->cmd_response_status);
+          fpi_ssm_mark_failed (ssm,
+                               fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
+          break;
+        }
+      fpi_ssm_next_state (ssm);
       break;
 
     case PAIR_WRITE_CLEAN_SEND:
-      pair_write_clean_send (ssm, self);
-      break;
+      {
+        guint8 cmd[] = { VCSFW_CMD_CLEANUPS };
+        vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
+        break;
+      }
 
     case PAIR_WRITE_CLEAN_RECV:
-      pair_write_clean_recv (ssm, self);
+      if (self->cmd_response_status != VCSFW_STATUS_OK &&
+          self->cmd_response_status != 0x0491)
+        fp_warn ("post-write cleanups status=0x%04x",
+                 self->cmd_response_status);
+      fpi_ssm_next_state (ssm);
+      break;
 
     case PAIR_REBOOT_SEND:
       pair_reboot_send (ssm, self);

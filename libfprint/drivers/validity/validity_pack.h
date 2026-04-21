@@ -102,7 +102,7 @@ validity_unpack_one (FpiByteReader *r,
 
     case 'd':
       {
-        const guint8 **out = va_arg (*ap, const guint8 **);
+        const guint8 **out = va_arg (*ap, const guint8 * *);
         gsize len = va_arg (*ap, gsize);
         return fpi_byte_reader_get_data (r, len, out);
       }
@@ -175,7 +175,8 @@ validity_pack_new (gsize      *out_len,
           size += 1;
           break;
 
-        case 'h': case 'H':
+        case 'h':
+        case 'H':
           size += 2;
           (void) va_arg (ap, int);
           break;
@@ -185,7 +186,8 @@ validity_pack_new (gsize      *out_len,
           (void) va_arg (ap, guint32);
           break;
 
-        case 'w': case 'W':
+        case 'w':
+        case 'W':
           size += 4;
           (void) va_arg (ap, guint32);
           break;
