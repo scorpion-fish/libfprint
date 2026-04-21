@@ -27,6 +27,8 @@
 #include "validity_hal.h"
 #include "vcsfw_protocol.h"
 
+#include "fpi-byte-writer.h"
+#include "validity_pack.h"
 #include <gio/gio.h>
 #include <string.h>
 
@@ -102,22 +104,28 @@ validity_fwext_parse_fw_info (const guint8   *data,
     }
 
   info->loaded = TRUE;
-  info->major = FP_READ_UINT16_LE (data);
-  info->minor = FP_READ_UINT16_LE (data + 2);
-  info->module_count = FP_READ_UINT16_LE (data + 4);
-  info->buildtime = FP_READ_UINT32_LE (data + 6);
+
+  if (!validity_unpack (data, data_len, "hhhw",
+                        &info->major, &info->minor,
+                        &info->module_count, &info->buildtime))
+    {
+      info->loaded = FALSE;
+      return FALSE;
+    }
 
   if (info->module_count > 32)
     info->module_count = 32;
 
-  for (guint16 i = 0; i < info->module_count && (10 + (i + 1) * 12) <= data_len; i++)
+  for (guint16 i = 0; i < info->module_count; i++)
     {
-      const guint8 *m = data + 10 + i * 12;
-      info->modules[i].type = FP_READ_UINT16_LE (m);
-      info->modules[i].subtype = FP_READ_UINT16_LE (m + 2);
-      info->modules[i].major = FP_READ_UINT16_LE (m + 4);
-      info->modules[i].minor = FP_READ_UINT16_LE (m + 6);
-      info->modules[i].size = FP_READ_UINT32_LE (m + 8);
+      if (!validity_unpack (data + 10 + i * 12, data_len - 10 - i * 12,
+                            "hhhhw",
+                            &info->modules[i].type,
+                            &info->modules[i].subtype,
+                            &info->modules[i].major,
+                            &info->modules[i].minor,
+                            &info->modules[i].size))
+        break;
     }
 
   return TRUE;
@@ -243,12 +251,8 @@ validity_fwext_build_write_hw_reg32 (guint32 addr,
                                      guint8 *cmd,
                                      gsize  *cmd_len)
 {
-  /* pack('<BLLB', 0x08, addr, val, 4) = 10 bytes */
-  cmd[0] = VCSFW_CMD_WRITE_HW_REG32;
-  FP_WRITE_UINT32_LE (cmd + 1, addr);
-  FP_WRITE_UINT32_LE (cmd + 5, value);
-  cmd[9] = 4;
-  *cmd_len = 10;
+  *cmd_len = validity_pack (cmd, 10, "bwwb",
+                            VCSFW_CMD_WRITE_HW_REG32, addr, value, 4);
 }
 
 void
@@ -256,11 +260,8 @@ validity_fwext_build_read_hw_reg32 (guint32 addr,
                                     guint8 *cmd,
                                     gsize  *cmd_len)
 {
-  /* pack('<BLB', 0x07, addr, 4) = 6 bytes */
-  cmd[0] = VCSFW_CMD_READ_HW_REG32;
-  FP_WRITE_UINT32_LE (cmd + 1, addr);
-  cmd[5] = 4;
-  *cmd_len = 6;
+  *cmd_len = validity_pack (cmd, 6, "bwb",
+                            VCSFW_CMD_READ_HW_REG32, addr, 4);
 }
 
 gboolean
@@ -268,12 +269,7 @@ validity_fwext_parse_read_hw_reg32 (const guint8 *data,
                                     gsize         data_len,
                                     guint32      *value)
 {
-  /* Response data (after 2-byte status): uint32 LE value */
-  if (data_len < 4)
-    return FALSE;
-
-  *value = FP_READ_UINT32_LE (data);
-  return TRUE;
+  return validity_unpack (data, data_len, "w", value);
 }
 
 void
@@ -284,16 +280,10 @@ validity_fwext_build_write_flash (guint8        partition,
                                   guint8       *cmd,
                                   gsize        *cmd_len)
 {
-  /* pack('<BBBHLL', 0x41, partition, 1, 0, addr, len) + data = 13 + data bytes */
-  cmd[0] = VCSFW_CMD_WRITE_FLASH;
-  cmd[1] = partition;
-  cmd[2] = 1;          /* flag */
-  cmd[3] = 0;          /* reserved LE low */
-  cmd[4] = 0;          /* reserved LE high */
-  FP_WRITE_UINT32_LE (cmd + 5, offset);
-  FP_WRITE_UINT32_LE (cmd + 9, (guint32) data_len);
-  memcpy (cmd + 13, data, data_len);
-  *cmd_len = 13 + data_len;
+  *cmd_len = validity_pack (cmd, 13 + data_len, "bbbhwwd",
+                            VCSFW_CMD_WRITE_FLASH, partition, 1,
+                            (guint16) 0, offset, (guint32) data_len,
+                            data, data_len);
 }
 
 void
@@ -303,24 +293,17 @@ validity_fwext_build_write_fw_sig (guint8        partition,
                                    guint8       *cmd,
                                    gsize        *cmd_len)
 {
-  /* pack('<BBxH', 0x42, partition, len) + signature = 5 + sig bytes */
-  cmd[0] = VCSFW_CMD_WRITE_FW_SIG;
-  cmd[1] = partition;
-  cmd[2] = 0;          /* reserved byte (the 'x' in pack format) */
-  FP_WRITE_UINT16_LE (cmd + 3, (guint16) sig_len);
-  memcpy (cmd + 5, signature, sig_len);
-  *cmd_len = 5 + sig_len;
+  *cmd_len = validity_pack (cmd, 5 + sig_len, "bbxhd",
+                            VCSFW_CMD_WRITE_FW_SIG, partition,
+                            (guint16) sig_len, signature, sig_len);
 }
 
 void
 validity_fwext_build_reboot (guint8 *cmd,
                              gsize  *cmd_len)
 {
-  /* b'\x05\x02\x00' */
-  cmd[0] = VCSFW_CMD_REBOOT;
-  cmd[1] = VCSFW_REBOOT_SUBCMD;
-  cmd[2] = 0x00;
-  *cmd_len = 3;
+  *cmd_len = validity_pack (cmd, 3, "bbb",
+                            VCSFW_CMD_REBOOT, VCSFW_REBOOT_SUBCMD, 0x00);
 }
 
 /* ================================================================

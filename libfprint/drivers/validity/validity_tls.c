@@ -21,7 +21,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
+#include "validity_pack.h"
 #include "validity.h"
 #include "validity_tls.h"
 #include "vcsfw_protocol.h"
@@ -243,11 +243,9 @@ tls_hmac_sign (const guint8 *key, guint8 content_type,
   guint8 hdr[5];
   size_t mac_len;
 
-  hdr[0] = content_type;
-  hdr[1] = TLS_VERSION_MAJOR;
-  hdr[2] = TLS_VERSION_MINOR;
-  hdr[3] = (guint8) ((data_len >> 8) & 0xff);
-  hdr[4] = (guint8) (data_len & 0xff);
+  validity_pack (hdr, sizeof (hdr), "bbbH",
+                 content_type, TLS_VERSION_MAJOR, TLS_VERSION_MINOR,
+                 (guint16) data_len);
 
   /* HMAC(key, hdr || data) using EVP_MAC API (OpenSSL 3.0+) */
   EVP_MAC *mac = EVP_MAC_fetch (NULL, "HMAC", NULL);
@@ -381,14 +379,12 @@ validity_tls_wrap_app_data (ValidityTlsState *tls,
   g_free (signed_data);
 
   /* Wrap in TLS record: type(1) || version(2) || length(2) || encrypted */
-  *out_len = 5 + enc_len;
-  guint8 *record = g_malloc (*out_len);
-  record[0] = TLS_CONTENT_APP_DATA;
-  record[1] = TLS_VERSION_MAJOR;
-  record[2] = TLS_VERSION_MINOR;
-  record[3] = (enc_len >> 8) & 0xff;
-  record[4] = enc_len & 0xff;
-  memcpy (record + 5, encrypted, enc_len);
+  guint8 *record = validity_pack_new (out_len, "bbbHd",
+                                      TLS_CONTENT_APP_DATA,
+                                      TLS_VERSION_MAJOR,
+                                      TLS_VERSION_MINOR,
+                                      (guint16) enc_len,
+                                      encrypted, (gsize) enc_len);
   g_free (encrypted);
 
   return record;
@@ -402,12 +398,13 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
                               GError          **error)
 {
   GByteArray *app_data = g_byte_array_new ();
-  const guint8 *pos = response;
-  gsize remaining = response_len;
+  FpiByteReader r;
 
-  while (remaining > 0)
+  fpi_byte_reader_init (&r, response, response_len);
+
+  while (fpi_byte_reader_get_remaining (&r) > 0)
     {
-      if (remaining < 5)
+      if (fpi_byte_reader_get_remaining (&r) < 5)
         {
           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                        "TLS response: truncated record header");
@@ -415,12 +412,12 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
           return NULL;
         }
 
-      guint8 content_type = pos[0];
-      guint8 ver_major = pos[1];
-      guint8 ver_minor = pos[2];
-      guint16 rec_len = ((guint16) pos[3] << 8) | pos[4];
-      pos += 5;
-      remaining -= 5;
+      guint8 content_type = 0, ver_major = 0, ver_minor = 0;
+      guint16 rec_len = 0;
+      fpi_byte_reader_get_uint8 (&r, &content_type);
+      fpi_byte_reader_get_uint8 (&r, &ver_major);
+      fpi_byte_reader_get_uint8 (&r, &ver_minor);
+      fpi_byte_reader_get_uint16_be (&r, &rec_len);
 
       if (ver_major != TLS_VERSION_MAJOR || ver_minor != TLS_VERSION_MINOR)
         {
@@ -431,7 +428,7 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
           return NULL;
         }
 
-      if (rec_len > remaining)
+      if (rec_len > fpi_byte_reader_get_remaining (&r))
         {
           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                        "TLS response: record length exceeds data");
@@ -439,9 +436,12 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
           return NULL;
         }
 
+      const guint8 *rec_data = NULL;
+      fpi_byte_reader_get_data (&r, rec_len, &rec_data);
+
       if (content_type == TLS_CONTENT_CHANGE_CIPHER)
         {
-          if (rec_len != 1 || pos[0] != 0x01)
+          if (rec_len != 1 || rec_data[0] != 0x01)
             {
               g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                            "TLS response: bad ChangeCipherSpec");
@@ -467,7 +467,7 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
 
           /* Decrypt */
           gsize dec_len;
-          guint8 *decrypted = validity_tls_decrypt (tls, pos, rec_len,
+          guint8 *decrypted = validity_tls_decrypt (tls, rec_data, rec_len,
                                                     &dec_len, error);
           if (!decrypted)
             {
@@ -506,9 +506,6 @@ validity_tls_unwrap_response (ValidityTlsState *tls,
           g_byte_array_free (app_data, TRUE);
           return NULL;
         }
-
-      pos += rec_len;
-      remaining -= rec_len;
     }
 
   *out_len = app_data->len;
@@ -775,7 +772,7 @@ handle_ecdh_block (ValidityTlsState *tls,
                    "TLS flash: ECDH signature section too short");
       return FALSE;
     }
-  sig_len_field = FP_READ_UINT32_LE (sig_section);
+  validity_unpack (sig_section, sig_section_len, "w", &sig_len_field);
   const guint8 *signature = sig_section + 4;
 
   if (sig_len_field > sig_section_len - 4)
@@ -844,30 +841,31 @@ validity_tls_parse_flash (ValidityTlsState *tls,
                           gsize             data_len,
                           GError          **error)
 {
-  const guint8 *pos = data;
-  gsize remaining = data_len;
+  FpiByteReader r;
 
-  while (remaining >= TLS_FLASH_BLOCK_HEADER_SIZE)
+  fpi_byte_reader_init (&r, data, data_len);
+
+  while (fpi_byte_reader_get_remaining (&r) >= TLS_FLASH_BLOCK_HEADER_SIZE)
     {
-      guint16 block_id = FP_READ_UINT16_LE (pos);
-      guint16 block_size = FP_READ_UINT16_LE (pos + 2);
-      const guint8 *stored_hash = pos + 4;
-
-      pos += TLS_FLASH_BLOCK_HEADER_SIZE;
-      remaining -= TLS_FLASH_BLOCK_HEADER_SIZE;
+      guint16 block_id = 0, block_size = 0;
+      const guint8 *stored_hash = NULL;
+      fpi_byte_reader_get_uint16_le (&r, &block_id);
+      fpi_byte_reader_get_uint16_le (&r, &block_size);
+      fpi_byte_reader_get_data (&r, 32, &stored_hash);
 
       if (block_id == TLS_FLASH_BLOCK_END)
         break;
 
-      if (block_size > remaining)
+      if (block_size > fpi_byte_reader_get_remaining (&r))
         {
           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
-                       "TLS flash: block 0x%04x size %u exceeds remaining %zu",
-                       block_id, block_size, remaining);
+                       "TLS flash: block 0x%04x size %u exceeds remaining %u",
+                       block_id, block_size, fpi_byte_reader_get_remaining (&r));
           return FALSE;
         }
 
-      const guint8 *body = pos;
+      const guint8 *body = NULL;
+      fpi_byte_reader_get_data (&r, block_size, &body);
 
       /* Verify SHA-256 hash */
       guint8 computed_hash[32];
@@ -913,8 +911,6 @@ validity_tls_parse_flash (ValidityTlsState *tls,
           break;
         }
 
-      pos += block_size;
-      remaining -= block_size;
     }
 
   tls->keys_loaded = (tls->priv_key != NULL && tls->ecdh_q != NULL &&
@@ -945,10 +941,7 @@ hs_append_msg (GByteArray *buf, GChecksum *hash,
 {
   guint8 hdr[4];
 
-  hdr[0] = type;
-  hdr[1] = (body_len >> 16) & 0xff;
-  hdr[2] = (body_len >> 8) & 0xff;
-  hdr[3] = body_len & 0xff;
+  validity_pack (hdr, sizeof (hdr), "bt", type, (guint32) body_len);
 
   g_byte_array_append (buf, hdr, 4);
   g_byte_array_append (buf, body, body_len);
@@ -1023,8 +1016,9 @@ validity_tls_build_client_hello (ValidityTlsState *tls, gsize *out_len)
 
   /* extensions length (quirk from python-validity: len(exts) - 2) */
   gsize ext_total = sizeof (ext_truncated_hmac) + sizeof (ext_ec_points);
-  guint8 ext_len_hdr[] = { (guint8) ((ext_total - 2) >> 8),
-                           (guint8) ((ext_total - 2) & 0xff) };
+  guint8 ext_len_hdr[2];
+  validity_pack (ext_len_hdr, sizeof (ext_len_hdr), "H",
+                 (guint16) (ext_total - 2));
   g_byte_array_append (hello, ext_len_hdr, 2);
   g_byte_array_append (hello, ext_truncated_hmac, sizeof (ext_truncated_hmac));
   g_byte_array_append (hello, ext_ec_points, sizeof (ext_ec_points));
@@ -1035,21 +1029,14 @@ validity_tls_build_client_hello (ValidityTlsState *tls, gsize *out_len)
                  TLS_HS_CLIENT_HELLO, hello->data, hello->len);
   g_byte_array_free (hello, TRUE);
 
-  /* Wrap in TLS record */
-  gsize record_len = 5 + hs_msg->len;
-  /* Add 0x44000000 prefix */
-  *out_len = TLS_CMD_PREFIX_SIZE + record_len;
-  guint8 *output = g_malloc (*out_len);
-  output[0] = 0x44;
-  output[1] = 0x00;
-  output[2] = 0x00;
-  output[3] = 0x00;
-  output[4] = TLS_CONTENT_HANDSHAKE;
-  output[5] = TLS_VERSION_MAJOR;
-  output[6] = TLS_VERSION_MINOR;
-  output[7] = (hs_msg->len >> 8) & 0xff;
-  output[8] = hs_msg->len & 0xff;
-  memcpy (output + 9, hs_msg->data, hs_msg->len);
+  /* Wrap in TLS record + 0x44000000 prefix */
+  guint8 *output = validity_pack_new (out_len, "WbbbHd",
+                                      (guint32) 0x44000000,
+                                      TLS_CONTENT_HANDSHAKE,
+                                      TLS_VERSION_MAJOR,
+                                      TLS_VERSION_MINOR,
+                                      (guint16) hs_msg->len,
+                                      hs_msg->data, (gsize) hs_msg->len);
 
   g_byte_array_free (hs_msg, TRUE);
   return output;
@@ -1062,17 +1049,19 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
                                  gsize             data_len,
                                  GError          **error)
 {
-  const guint8 *pos = data;
-  gsize remaining = data_len;
+  FpiByteReader r;
 
-  while (remaining >= 5)
+  fpi_byte_reader_init (&r, data, data_len);
+
+  while (fpi_byte_reader_get_remaining (&r) >= 5)
     {
-      guint8 content_type = pos[0];
-      guint16 rec_len = ((guint16) pos[3] << 8) | pos[4];
-      pos += 5;
-      remaining -= 5;
+      guint8 content_type = 0;
+      guint16 rec_len = 0;
+      fpi_byte_reader_get_uint8 (&r, &content_type);
+      fpi_byte_reader_skip (&r, 2);  /* version bytes */
+      fpi_byte_reader_get_uint16_be (&r, &rec_len);
 
-      if (rec_len > remaining)
+      if (rec_len > fpi_byte_reader_get_remaining (&r))
         {
           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                        "TLS ServerHello: record exceeds data");
@@ -1082,26 +1071,33 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
       if (content_type == TLS_CONTENT_HANDSHAKE)
         {
           /* Parse handshake messages within this record */
-          const guint8 *hs_pos = pos;
-          gsize hs_remaining = rec_len;
+          const guint8 *rec_body = NULL;
+          fpi_byte_reader_get_data (&r, rec_len, &rec_body);
 
-          while (hs_remaining >= 4)
+          FpiByteReader hs_r;
+          fpi_byte_reader_init (&hs_r, rec_body, rec_len);
+
+          while (fpi_byte_reader_get_remaining (&hs_r) >= 4)
             {
-              guint8 hs_type = hs_pos[0];
-              guint32 hs_len = ((guint32) hs_pos[1] << 16) |
-                               ((guint32) hs_pos[2] << 8) |
-                               hs_pos[3];
-              const guint8 *hs_body = hs_pos + 4;
+              guint hs_msg_start = fpi_byte_reader_get_pos (&hs_r);
+              guint8 hs_type = 0;
+              guint32 hs_len = 0;
+              fpi_byte_reader_get_uint8 (&hs_r, &hs_type);
+              fpi_byte_reader_get_uint24_be (&hs_r, &hs_len);
 
-              if (hs_len > hs_remaining - 4)
+              if (hs_len > fpi_byte_reader_get_remaining (&hs_r))
                 {
                   g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                                "TLS ServerHello: handshake msg exceeds record");
                   return FALSE;
                 }
 
+              const guint8 *hs_body = NULL;
+              fpi_byte_reader_get_data (&hs_r, hs_len, &hs_body);
+
               /* Update handshake hash */
-              g_checksum_update (tls->handshake_hash, hs_pos, 4 + hs_len);
+              const guint8 *hs_raw = rec_body + hs_msg_start;
+              g_checksum_update (tls->handshake_hash, hs_raw, 4 + hs_len);
 
               {
                 static const char *names[] = {
@@ -1113,7 +1109,7 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
                 const char *n = (hs_type < 0x15 && names[hs_type]) ? names[hs_type] : "unknown";
                 fp_dbg ("hs_hash UPDATE(srv) %s (type=0x%02x, %u bytes fed, first4: %02x%02x%02x%02x)",
                         n, hs_type, (unsigned) (4 + hs_len),
-                        hs_pos[0], hs_pos[1], hs_pos[2], hs_pos[3]);
+                        hs_raw[0], hs_raw[1], hs_raw[2], hs_raw[3]);
               }
 
               switch (hs_type)
@@ -1126,24 +1122,34 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
                                      "TLS ServerHello: message too short");
                         return FALSE;
                       }
+
+                    FpiByteReader sh_r;
+                    fpi_byte_reader_init (&sh_r, hs_body, hs_len);
+
+                    guint8 sh_ver_major, sh_ver_minor;
+                    fpi_byte_reader_get_uint8 (&sh_r, &sh_ver_major);
+                    fpi_byte_reader_get_uint8 (&sh_r, &sh_ver_minor);
+
                     /* Check version */
-                    if (hs_body[0] != TLS_VERSION_MAJOR ||
-                        hs_body[1] != TLS_VERSION_MINOR)
+                    if (sh_ver_major != TLS_VERSION_MAJOR ||
+                        sh_ver_minor != TLS_VERSION_MINOR)
                       {
                         g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                                      "TLS ServerHello: unexpected version %d.%d",
-                                     hs_body[0], hs_body[1]);
+                                     sh_ver_major, sh_ver_minor);
                         return FALSE;
                       }
 
-                    memcpy (tls->server_random, hs_body + 2, TLS_RANDOM_SIZE);
+                    const guint8 *server_random_data;
+                    fpi_byte_reader_get_data (&sh_r, TLS_RANDOM_SIZE, &server_random_data);
+                    memcpy (tls->server_random, server_random_data, TLS_RANDOM_SIZE);
 
-                    const guint8 *after_random = hs_body + 2 + TLS_RANDOM_SIZE;
-                    guint8 sess_id_len = after_random[0];
-                    const guint8 *after_sessid = after_random + 1 + sess_id_len;
+                    guint8 sess_id_len;
+                    fpi_byte_reader_get_uint8 (&sh_r, &sess_id_len);
+                    fpi_byte_reader_skip (&sh_r, sess_id_len);
 
-                    guint16 suite = ((guint16) after_sessid[0] << 8) |
-                                    after_sessid[1];
+                    guint16 suite = 0;
+                    fpi_byte_reader_get_uint16_be (&sh_r, &suite);
                     if (suite != TLS_CS_ECDH_ECDSA_AES256_CBC_SHA)
                       {
                         g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
@@ -1169,14 +1175,12 @@ validity_tls_parse_server_hello (ValidityTlsState *tls,
                   fp_dbg ("TLS handshake: ignoring type 0x%02x", hs_type);
                   break;
                 }
-
-              hs_pos += 4 + hs_len;
-              hs_remaining -= 4 + hs_len;
             }
         }
-
-      pos += rec_len;
-      remaining -= rec_len;
+      else
+        {
+          fpi_byte_reader_skip (&r, rec_len);
+        }
     }
 
   return TRUE;
@@ -1323,15 +1327,15 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
     g_byte_array_append (cert_body, tls->tls_cert, tls->tls_cert_len);
 
     /* Add two size wrappers (quirk from python-validity: uses tls_cert_len not cert_body->len) */
-    guint8 sz1[3] = { 0, (tls->tls_cert_len >> 8) & 0xff,
-                      tls->tls_cert_len & 0xff };
+    guint8 sz1[3];
+    validity_pack (sz1, sizeof (sz1), "t", (guint32) tls->tls_cert_len);
     GByteArray *wrapped = g_byte_array_new ();
     g_byte_array_append (wrapped, sz1, 3);
     g_byte_array_append (wrapped, cert_body->data, cert_body->len);
     g_byte_array_free (cert_body, TRUE);
 
-    guint8 sz2[3] = { 0, (tls->tls_cert_len >> 8) & 0xff,
-                      tls->tls_cert_len & 0xff };
+    guint8 sz2[3];
+    validity_pack (sz2, sizeof (sz2), "t", (guint32) tls->tls_cert_len);
     GByteArray *wrapped2 = g_byte_array_new ();
     g_byte_array_append (wrapped2, sz2, 3);
     g_byte_array_append (wrapped2, wrapped->data, wrapped->len);
@@ -1432,11 +1436,10 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   }
 
   /* Wrap handshake messages in TLS record */
-  guint8 hs_hdr[5] = {
-    TLS_CONTENT_HANDSHAKE,
-    TLS_VERSION_MAJOR, TLS_VERSION_MINOR,
-    (hs_msgs->len >> 8) & 0xff, hs_msgs->len & 0xff
-  };
+  guint8 hs_hdr[5];
+  validity_pack (hs_hdr, sizeof (hs_hdr), "bbbH",
+                 TLS_CONTENT_HANDSHAKE, TLS_VERSION_MAJOR,
+                 TLS_VERSION_MINOR, (guint16) hs_msgs->len);
 
   /* Start building output with 0x44000000 prefix */
   guint8 prefix[] = { 0x44, 0x00, 0x00, 0x00 };
@@ -1480,11 +1483,9 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
 
   /* Build Finished handshake message: type(1) || 3-byte-len || verify_data */
   guint8 fin_msg[4 + TLS_VERIFY_DATA_SIZE];
-  fin_msg[0] = TLS_HS_FINISHED;
-  fin_msg[1] = 0;
-  fin_msg[2] = 0;
-  fin_msg[3] = TLS_VERIFY_DATA_SIZE;
-  memcpy (fin_msg + 4, verify_data, TLS_VERIFY_DATA_SIZE);
+  validity_pack (fin_msg, sizeof (fin_msg), "btd",
+                 TLS_HS_FINISHED, (guint32) TLS_VERIFY_DATA_SIZE,
+                 verify_data, (gsize) TLS_VERIFY_DATA_SIZE);
 
   /* NOTE: Do NOT update handshake hash with client Finished.
    * python-validity's make_finish() doesn't call update_neg(), and the
@@ -1505,11 +1506,10 @@ validity_tls_build_client_finish (ValidityTlsState *tls, gsize *out_len)
   g_free (signed_data);
 
   /* Wrap encrypted Finished in TLS handshake record */
-  guint8 fin_hdr[5] = {
-    TLS_CONTENT_HANDSHAKE,
-    TLS_VERSION_MAJOR, TLS_VERSION_MINOR,
-    (enc_len >> 8) & 0xff, enc_len & 0xff
-  };
+  guint8 fin_hdr[5];
+  validity_pack (fin_hdr, sizeof (fin_hdr), "bbbH",
+                 TLS_CONTENT_HANDSHAKE, TLS_VERSION_MAJOR,
+                 TLS_VERSION_MINOR, (guint16) enc_len);
   g_byte_array_append (output, fin_hdr, 5);
   g_byte_array_append (output, encrypted, enc_len);
   g_free (encrypted);
@@ -1535,28 +1535,33 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
                                   gsize             data_len,
                                   GError          **error)
 {
-  const guint8 *pos = data;
-  gsize remaining = data_len;
+  FpiByteReader r;
+
+  fpi_byte_reader_init (&r, data, data_len);
   gboolean got_ccs = FALSE;
   gboolean got_finished = FALSE;
 
-  while (remaining >= 5)
+  while (fpi_byte_reader_get_remaining (&r) >= 5)
     {
-      guint8 content_type = pos[0];
-      guint16 rec_len = ((guint16) pos[3] << 8) | pos[4];
-      pos += 5;
-      remaining -= 5;
+      guint8 content_type = 0;
+      guint16 rec_len = 0;
+      fpi_byte_reader_get_uint8 (&r, &content_type);
+      fpi_byte_reader_skip (&r, 2);  /* version bytes */
+      fpi_byte_reader_get_uint16_be (&r, &rec_len);
 
-      if (rec_len > remaining)
+      if (rec_len > fpi_byte_reader_get_remaining (&r))
         {
           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                        "TLS ServerFinish: record exceeds data");
           return FALSE;
         }
 
+      const guint8 *rec_data = NULL;
+      fpi_byte_reader_get_data (&r, rec_len, &rec_data);
+
       if (content_type == TLS_CONTENT_CHANGE_CIPHER)
         {
-          if (rec_len != 1 || pos[0] != 0x01)
+          if (rec_len != 1 || rec_data[0] != 0x01)
             {
               g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                            "TLS ServerFinish: bad ChangeCipherSpec");
@@ -1576,7 +1581,7 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
 
           /* Decrypt */
           gsize dec_len;
-          guint8 *decrypted = validity_tls_decrypt (tls, pos, rec_len,
+          guint8 *decrypted = validity_tls_decrypt (tls, rec_data, rec_len,
                                                     &dec_len, error);
           if (!decrypted)
             return FALSE;
@@ -1607,18 +1612,22 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
               return FALSE;
             }
 
-          if (decrypted[0] != TLS_HS_FINISHED)
+          FpiByteReader fin_r;
+          fpi_byte_reader_init (&fin_r, decrypted, plain_len);
+
+          guint8 fin_type = 0;
+          fpi_byte_reader_get_uint8 (&fin_r, &fin_type);
+          if (fin_type != TLS_HS_FINISHED)
             {
               g_free (decrypted);
               g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                            "TLS ServerFinished: expected Finished (0x14), got 0x%02x",
-                           decrypted[0]);
+                           fin_type);
               return FALSE;
             }
 
-          guint32 vd_len = ((guint32) decrypted[1] << 16) |
-                           ((guint32) decrypted[2] << 8) |
-                           decrypted[3];
+          guint32 vd_len = 0;
+          fpi_byte_reader_get_uint24_be (&fin_r, &vd_len);
           if (vd_len != TLS_VERIFY_DATA_SIZE || plain_len < 4 + vd_len)
             {
               g_free (decrypted);
@@ -1626,6 +1635,9 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
                            "TLS ServerFinished: invalid verify_data length");
               return FALSE;
             }
+
+          const guint8 *received_vd = NULL;
+          fpi_byte_reader_get_data (&fin_r, vd_len, &received_vd);
 
           /* Verify server finished */
           GChecksum *hash_copy = g_checksum_copy (tls->handshake_hash);
@@ -1652,12 +1664,12 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
               g_string_append_printf (hex, "%02x", expected_vd[i]);
             g_string_append_printf (hex, " received_vd: ");
             for (gsize i = 0; i < TLS_VERIFY_DATA_SIZE; i++)
-              g_string_append_printf (hex, "%02x", decrypted[4 + i]);
+              g_string_append_printf (hex, "%02x", received_vd[i]);
             fp_dbg ("%s", hex->str);
             g_string_free (hex, TRUE);
           }
 
-          if (memcmp (decrypted + 4, expected_vd, TLS_VERIFY_DATA_SIZE) != 0)
+          if (memcmp (received_vd, expected_vd, TLS_VERIFY_DATA_SIZE) != 0)
             {
               g_free (decrypted);
               g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
@@ -1671,9 +1683,6 @@ validity_tls_parse_server_finish (ValidityTlsState *tls,
           g_free (decrypted);
           got_finished = TRUE;
         }
-
-      pos += rec_len;
-      remaining -= rec_len;
     }
 
   if (!got_ccs || !got_finished)
@@ -1700,12 +1709,13 @@ tls_flash_read_cmd (FpiSsm            *ssm,
    * Format from python-validity: pack('<BBBHLL', 0x40, partition, 1, 0, addr, size) */
   guint8 cmd[13];
 
-  cmd[0] = VCSFW_CMD_READ_FLASH;
-  cmd[1] = 0x01;           /* partition */
-  cmd[2] = 0x01;           /* access flag */
-  FP_WRITE_UINT16_LE (&cmd[3], 0x0000);  /* reserved */
-  FP_WRITE_UINT32_LE (&cmd[5], 0x0000);  /* offset */
-  FP_WRITE_UINT32_LE (&cmd[9], 0x1000);  /* size */
+  validity_pack (cmd, sizeof (cmd), "bbbhww",
+                 VCSFW_CMD_READ_FLASH,
+                 0x01,           /* partition */
+                 0x01,           /* access flag */
+                 (guint16) 0,    /* reserved */
+                 (guint32) 0,    /* offset */
+                 (guint32) 0x1000);  /* size */
   vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
 }
 

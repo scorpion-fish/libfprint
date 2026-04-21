@@ -21,7 +21,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-utils.h"
+#include "validity_pack.h"
 #include "validity_capture.h"
 
 #include <string.h>
@@ -41,22 +41,25 @@ validity_capture_split_chunks (const guint8 *data,
                                gsize        *n_chunks)
 {
   GArray *arr;
-  gsize offset = 0;
+  FpiByteReader reader;
 
   g_return_val_if_fail (data != NULL || data_len == 0, NULL);
   g_return_val_if_fail (n_chunks != NULL, NULL);
 
   arr = g_array_new (FALSE, TRUE, sizeof (ValidityCaptureChunk));
 
-  while (offset + 4 <= data_len)
+  fpi_byte_reader_init (&reader, data, data_len);
+
+  while (fpi_byte_reader_get_remaining (&reader) >= 4)
     {
       ValidityCaptureChunk chunk;
+      const guint8 *chunk_data_ptr;
 
-      chunk.type = FP_READ_UINT16_LE (data + offset);
-      chunk.size = FP_READ_UINT16_LE (data + offset + 2);
-      offset += 4;
+      if (!fpi_byte_reader_get_uint16_le (&reader, &chunk.type) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &chunk.size))
+        break;
 
-      if (offset + chunk.size > data_len)
+      if (!fpi_byte_reader_get_data (&reader, chunk.size, &chunk_data_ptr))
         {
           /* Truncated chunk — free what we have and fail */
           for (gsize i = 0; i < arr->len; i++)
@@ -66,8 +69,7 @@ validity_capture_split_chunks (const guint8 *data,
           return NULL;
         }
 
-      chunk.data = g_memdup2 (data + offset, chunk.size);
-      offset += chunk.size;
+      chunk.data = g_memdup2 (chunk_data_ptr, chunk.size);
 
       g_array_append_val (arr, chunk);
     }
@@ -82,8 +84,7 @@ validity_capture_merge_chunks (const ValidityCaptureChunk *chunks,
                                gsize                      *out_len)
 {
   gsize total = 0;
-  guint8 *buf;
-  gsize offset = 0;
+  FpiByteWriter writer;
 
   g_return_val_if_fail (out_len != NULL, NULL);
 
@@ -91,22 +92,18 @@ validity_capture_merge_chunks (const ValidityCaptureChunk *chunks,
   for (gsize i = 0; i < n_chunks; i++)
     total += 4 + chunks[i].size;
 
-  buf = g_malloc (total);
+  fpi_byte_writer_init_with_size (&writer, total, FALSE);
 
   for (gsize i = 0; i < n_chunks; i++)
     {
-      FP_WRITE_UINT16_LE (&buf[offset], chunks[i].type);
-      FP_WRITE_UINT16_LE (&buf[offset + 2], chunks[i].size);
-      offset += 4;
+      fpi_byte_writer_put_uint16_le (&writer, chunks[i].type);
+      fpi_byte_writer_put_uint16_le (&writer, chunks[i].size);
       if (chunks[i].size > 0 && chunks[i].data)
-        {
-          memcpy (buf + offset, chunks[i].data, chunks[i].size);
-          offset += chunks[i].size;
-        }
+        fpi_byte_writer_put_data (&writer, chunks[i].data, chunks[i].size);
     }
 
-  *out_len = total;
-  return buf;
+  *out_len = fpi_byte_writer_get_pos (&writer);
+  return fpi_byte_writer_reset_and_get_data (&writer);
 }
 
 void
@@ -838,7 +835,7 @@ build_line_update_type1 (const ValidityCaptureState   *capture,
   /* --- Interleave --- */
   {
     guint8 interleave_data[4];
-    FP_WRITE_UINT32_LE (interleave_data, 1);
+    validity_pack (interleave_data, sizeof (interleave_data), "w", (guint32) 1);
     ValidityCaptureChunk il = {
       .type = CAPT_CHUNK_INTERLEAVE,
       .size = 4,
@@ -957,8 +954,7 @@ build_line_update_type1 (const ValidityCaptureState   *capture,
     GByteArray *lu = g_byte_array_new ();
     guint32 n_lines = lines_arr->len;
     guint8 hdr[4];
-
-    FP_WRITE_UINT32_LE (hdr, n_lines);
+    validity_pack (hdr, sizeof (hdr), "w", n_lines);
     g_byte_array_append (lu, hdr, 4);
 
     /* Mask + flags headers */
@@ -966,8 +962,7 @@ build_line_update_type1 (const ValidityCaptureState   *capture,
       {
         LineEntry *le = &g_array_index (lines_arr, LineEntry, i);
         guint8 entry[8];
-        FP_WRITE_UINT32_LE (entry, le->mask);
-        FP_WRITE_UINT32_LE (entry + 4, le->flags);
+        validity_pack (entry, sizeof (entry), "ww", le->mask, le->flags);
         g_byte_array_append (lu, entry, 8);
       }
 
@@ -998,8 +993,8 @@ build_line_update_type1 (const ValidityCaptureState   *capture,
         guint32 slot = (le->flags & 0x00f00000) >> 0x14;
         if (slot > 1 && le->data && le->data_len > 0)
           {
-            guint8 hdr[4] = { le->v0, le->v1, 0, 0 };
-            FP_WRITE_UINT16_LE (hdr + 2, le->v2);
+            guint8 hdr[4];
+            validity_pack (hdr, sizeof (hdr), "bbh", le->v0, le->v1, le->v2);
             g_byte_array_append (lut, hdr, 4);
             g_byte_array_append (lut, le->data, le->data_len);
           }
@@ -1102,13 +1097,14 @@ validity_capture_build_cmd_02 (const ValidityCaptureState   *capture,
     req_lines = 0;
 
   /* Build final command: cmd(1) | bytes_per_line(2LE) | req_lines(2LE) | chunks */
-  *out_len = 5 + merged_len;
-  cmd = g_malloc (*out_len);
-  cmd[0] = 0x02;
-  FP_WRITE_UINT16_LE (cmd + 1, capture->bytes_per_line);
-  FP_WRITE_UINT16_LE (cmd + 3, req_lines);
-  memcpy (cmd + 5, merged, merged_len);
-  g_free (merged);
+  {
+    cmd = validity_pack_new (out_len, "bhhd",
+                             0x02,
+                             (int) capture->bytes_per_line,
+                             (int) req_lines,
+                             merged, (gsize) merged_len);
+    g_free (merged);
+  }
 
   /* Debug: dump first 200 bytes of capture command for comparison with PY */
   {
@@ -1138,8 +1134,8 @@ validity_capture_parse_factory_bits (const guint8 *data,
                                      guint8      **cal_data,
                                      gsize        *cal_data_len)
 {
+  FpiByteReader reader;
   guint32 wtf, entries;
-  gsize offset;
   gboolean found_subtag3 = FALSE;
 
   g_return_val_if_fail (data != NULL, FALSE);
@@ -1156,32 +1152,31 @@ validity_capture_parse_factory_bits (const guint8 *data,
   if (data_len < 8)
     return FALSE;
 
-  wtf = FP_READ_UINT32_LE (data);
-  entries = FP_READ_UINT32_LE (data + 4);
-  offset = 8;
+  if (!validity_unpack (data, data_len, "ww", &wtf, &entries))
+    return FALSE;
 
   (void) wtf;
+
+  fpi_byte_reader_init (&reader, data + 8, data_len - 8);
 
   for (guint32 i = 0; i < entries; i++)
     {
       guint32 ptr;
       guint16 length, tag, subtag, flags;
+      const guint8 *entry_data;
 
-      if (offset + 12 > data_len)
+      if (!fpi_byte_reader_get_uint32_le (&reader, &ptr) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &length) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &tag) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &subtag) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &flags))
         break;
-
-      ptr    = FP_READ_UINT32_LE (data + offset);
-      length = FP_READ_UINT16_LE (data + offset + 4);
-      tag    = FP_READ_UINT16_LE (data + offset + 6);
-      subtag = FP_READ_UINT16_LE (data + offset + 8);
-      flags  = FP_READ_UINT16_LE (data + offset + 10);
-      offset += 12;
 
       (void) ptr;
       (void) tag;
       (void) flags;
 
-      if (offset + length > data_len)
+      if (!fpi_byte_reader_get_data (&reader, length, &entry_data))
         break;
 
       /* Subtag 3: factory calibration values.
@@ -1189,7 +1184,7 @@ validity_capture_parse_factory_bits (const guint8 *data,
       if (subtag == 3 && length > 4)
         {
           *cal_values_len = length - 4;
-          *cal_values = g_memdup2 (data + offset + 4, *cal_values_len);
+          *cal_values = g_memdup2 (entry_data + 4, *cal_values_len);
           found_subtag3 = TRUE;
         }
 
@@ -1198,10 +1193,8 @@ validity_capture_parse_factory_bits (const guint8 *data,
       if (subtag == 7 && length > 4 && cal_data && cal_data_len)
         {
           *cal_data_len = length - 4;
-          *cal_data = g_memdup2 (data + offset + 4, *cal_data_len);
+          *cal_data = g_memdup2 (entry_data + 4, *cal_data_len);
         }
-
-      offset += length;
     }
 
   return found_subtag3;
@@ -1398,12 +1391,7 @@ validity_capture_build_clean_slate (const guint8 *averaged_frame,
 {
   /* Inner payload: data_len(2LE) | data | trailing_zero(2LE=0) */
   gsize inner_payload_len = 2 + frame_len + 2;
-
-  /* Full inner: inner_len(2LE) | sha256(32) | zeroes(32) | inner_payload */
-  gsize inner_len = 2 + 32 + 32 + inner_payload_len;
-
-  /* Full blob: magic(2LE) | inner */
-  gsize total_len = 2 + inner_len;
+  gsize total_len;
   guint8 *buf;
   guint8 hash[32];
   EVP_MD_CTX *ctx;
@@ -1413,10 +1401,11 @@ validity_capture_build_clean_slate (const guint8 *averaged_frame,
   g_return_val_if_fail (out_len != NULL, NULL);
 
   /* Build inner payload */
-  guint8 *inner_payload = g_malloc0 (inner_payload_len);
-  FP_WRITE_UINT16_LE (inner_payload, (guint16) frame_len);
-  memcpy (inner_payload + 2, averaged_frame, frame_len);
-  /* trailing zero 2 bytes already zero from g_malloc0 */
+  guint8 *inner_payload;
+  inner_payload = validity_pack_new (&inner_payload_len, "hdh",
+                                     (int) frame_len,
+                                     averaged_frame, frame_len,
+                                     0);  /* trailing zero */
 
   /* SHA256 of inner_payload */
   ctx = EVP_MD_CTX_new ();
@@ -1425,27 +1414,16 @@ validity_capture_build_clean_slate (const guint8 *averaged_frame,
   EVP_DigestFinal_ex (ctx, hash, &hash_len);
   EVP_MD_CTX_free (ctx);
 
-  /* Build final buffer */
-  buf = g_malloc0 (total_len);
-  gsize pos = 0;
-
-  /* Magic */
-  FP_WRITE_UINT16_LE (buf + pos, 0x5002);
-  pos += 2;
-
-  /* Inner length */
-  FP_WRITE_UINT16_LE (buf + pos, (guint16) inner_payload_len);
-  pos += 2;
-
-  /* SHA256 hash */
-  memcpy (buf + pos, hash, 32);
-  pos += 32;
-
-  /* 32 bytes of zeroes */
-  pos += 32;
-
-  /* Inner payload */
-  memcpy (buf + pos, inner_payload, inner_payload_len);
+  /* Build final buffer: magic(2) | inner_len(2) | sha256(32) | zeroes(32) | payload */
+  {
+    static const guint8 zero_pad[32] = { 0 };
+    buf = validity_pack_new (&total_len, "hhddd",
+                             (int) 0x5002,
+                             (int) inner_payload_len,
+                             hash, (gsize) 32,
+                             zero_pad, (gsize) 32,
+                             inner_payload, (gsize) inner_payload_len);
+  }
 
   g_free (inner_payload);
   *out_len = total_len;
@@ -1467,23 +1445,23 @@ validity_capture_verify_clean_slate (const guint8 *data,
   if (data_len < 68)  /* 2+2+32+32 minimum */
     return FALSE;
 
-  magic = FP_READ_UINT16_LE (data);
+  /* Unpack fixed header: magic(2) | inner_len(2) | hash(32) | zeroes(32) */
+  if (!validity_unpack (data, data_len, "hhdd",
+                        &magic, &inner_len,
+                        &hash_stored, (gsize) 32,
+                        &zeroes, (gsize) 32))
+    return FALSE;
   if (magic != 0x5002)
     return FALSE;
-
-  inner_len = FP_READ_UINT16_LE (data + 2);
-  hash_stored = data + 4;
-  zeroes = data + 36;
 
   /* Check zeroes block */
   for (int i = 0; i < 32; i++)
     if (zeroes[i] != 0)
       return FALSE;
 
-  /* Verify hash */
-  if (68 + inner_len > data_len)
+  /* Verify hash — payload starts at offset 68 (2+2+32+32) */
+  if (68 + (gsize) inner_len > data_len)
     return FALSE;
-
   payload = data + 68;
 
   ctx = EVP_MD_CTX_new ();
@@ -1835,7 +1813,8 @@ validity_capture_state_setup (ValidityCaptureState         *state,
           {
             if (chunks[i].type == CAPT_CHUNK_2D_PARAMS && chunks[i].size >= 4)
               {
-                guint32 lines_2d = FP_READ_UINT32_LE (chunks[i].data);
+                guint32 lines_2d;
+                validity_unpack (chunks[i].data, chunks[i].size, "w", &lines_2d);
                 state->lines_per_frame = (guint16) (lines_2d * type_info->repeat_multiplier);
                 break;
               }

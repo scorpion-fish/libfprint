@@ -36,8 +36,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
-#include "fpi-byte-utils.h"
+#include "validity_pack.h"
 #include "fpi-print.h"
 #include "validity.h"
 #include "vcsfw_protocol.h"
@@ -229,38 +228,43 @@ parse_enrollment_update_response (const guint8           *data,
                                   gsize                   data_len,
                                   EnrollmentUpdateResult *result)
 {
-  gsize pos = 0;
+  FpiByteReader reader;
   guint16 declared_len;
 
   memset (result, 0, sizeof (*result));
 
-  /* First 2 bytes are a length field (PY: l, = unpack('<H', res[:2])) */
-  if (data_len < 2)
-    return FALSE;
+  fpi_byte_reader_init (&reader, data, data_len);
 
-  declared_len = FP_READ_UINT16_LE (data);
-  pos = 2;
+  /* First 2 bytes are a length field (PY: l, = unpack('<H', res[:2])) */
+  if (!fpi_byte_reader_get_uint16_le (&reader, &declared_len))
+    return FALSE;
 
   if (declared_len != data_len - 2)
     fp_warn ("enrollment_update: declared len %u != actual %zu",
              declared_len, data_len - 2);
 
-  while (pos + 4 <= data_len)
+  while (fpi_byte_reader_get_remaining (&reader) >= 4)
     {
-      guint16 tag = FP_READ_UINT16_LE (&data[pos]);
-      guint16 len = FP_READ_UINT16_LE (&data[pos + 2]);
-      gsize block_size = ENROLLMENT_MAGIC_LEN + len;
+      guint16 tag, len;
+      gsize block_size;
+      guint block_pos = fpi_byte_reader_get_pos (&reader);
 
-      fp_dbg ("enrollment_update: tag=%u len=%u block_size=%zu pos=%zu",
-              tag, len, block_size, pos);
+      if (!fpi_byte_reader_get_uint16_le (&reader, &tag) ||
+          !fpi_byte_reader_get_uint16_le (&reader, &len))
+        break;
 
-      if (pos + block_size > data_len)
+      block_size = ENROLLMENT_MAGIC_LEN + len;
+
+      fp_dbg ("enrollment_update: tag=%u len=%u block_size=%zu pos=%u",
+              tag, len, block_size, block_pos);
+
+      if (block_pos + block_size > data_len)
         break;
 
       if (tag == 0)
         {
           /* Template: first MAGIC_LEN + len bytes */
-          result->template_data = g_memdup2 (&data[pos], block_size);
+          result->template_data = g_memdup2 (&data[block_pos], block_size);
           result->template_len = block_size;
         }
       else if (tag == 1)
@@ -268,7 +272,7 @@ parse_enrollment_update_response (const guint8           *data,
           /* Header: data after MAGIC_LEN */
           if (len > 0)
             {
-              result->header = g_memdup2 (&data[pos + ENROLLMENT_MAGIC_LEN], len);
+              result->header = g_memdup2 (&data[block_pos + ENROLLMENT_MAGIC_LEN], len);
               result->header_len = len;
             }
         }
@@ -277,12 +281,14 @@ parse_enrollment_update_response (const guint8           *data,
           /* TID: data after MAGIC_LEN — enrollment is complete */
           if (len > 0)
             {
-              result->tid = g_memdup2 (&data[pos + ENROLLMENT_MAGIC_LEN], len);
+              result->tid = g_memdup2 (&data[block_pos + ENROLLMENT_MAGIC_LEN], len);
               result->tid_len = len;
             }
         }
 
-      pos += block_size;
+      /* Advance past remaining block data (consumed 4 for tag+len) */
+      if (block_size < 4 || !fpi_byte_reader_skip (&reader, block_size - 4))
+        break;
     }
 
   return TRUE;
@@ -531,7 +537,8 @@ enroll_update_start_recv (FpiSsm            *ssm,
 
   /* Response: new_key(4LE) */
   if (self->cmd_response_data && self->cmd_response_len >= 4)
-    self->enroll_key = FP_READ_UINT32_LE (self->cmd_response_data);
+    validity_unpack (self->cmd_response_data, self->cmd_response_len,
+                     "w", &self->enroll_key);
 
   fpi_ssm_next_state (ssm);
 }

@@ -21,7 +21,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
+#include "validity_pack.h"
 #include "validity.h"
 #include "validity_data.h"
 #include "validity_fwext.h"
@@ -59,7 +59,6 @@ dev_probe (FpDevice *device)
 
   g_autoptr(FpiUsbTransfer) transfer = NULL;
   GError *error = NULL;
-  FpiByteReader reader;
   guint16 status;
   g_autofree gchar *serial = NULL;
 
@@ -89,7 +88,8 @@ dev_probe (FpDevice *device)
   fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
                               VALIDITY_USB_SEND_HEADER_LEN);
   transfer->short_is_error = TRUE;
-  transfer->buffer[0] = VCSFW_CMD_GET_VERSION;
+  validity_pack (transfer->buffer, VALIDITY_USB_SEND_HEADER_LEN,
+                 "b", VCSFW_CMD_GET_VERSION);
   if (!fpi_usb_transfer_submit_sync (transfer, VALIDITY_USB_TIMEOUT, &error))
     goto err_close;
 
@@ -102,9 +102,7 @@ dev_probe (FpDevice *device)
     goto err_close;
 
   /* Parse status */
-  fpi_byte_reader_init (&reader, transfer->buffer, transfer->actual_length);
-
-  if (!fpi_byte_reader_get_uint16_le (&reader, &status))
+  if (!validity_unpack (transfer->buffer, transfer->actual_length, "h", &status))
     {
       g_warning ("GET_VERSION response too short");
       error = fpi_device_error_new (FP_DEVICE_ERROR_PROTO);
@@ -228,7 +226,8 @@ fw_info_recv_cb (FpiUsbTransfer *transfer,
    * 0x0000 = fwext loaded, 0xb004 = no fwext, others = error */
   if (transfer->actual_length >= 2)
     {
-      guint16 status = FP_READ_UINT16_LE (transfer->buffer);
+      guint16 status = 0;
+      validity_unpack (transfer->buffer, transfer->actual_length, "h", &status);
       if (status == VCSFW_STATUS_OK)
         {
           self->fwext_loaded = TRUE;
@@ -397,7 +396,8 @@ open_get_version (FpiSsm            *ssm,
   transfer->ssm = ssm;
   fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
                               VALIDITY_USB_SEND_HEADER_LEN);
-  transfer->buffer[0] = VCSFW_CMD_GET_VERSION;
+  validity_pack (transfer->buffer, VALIDITY_USB_SEND_HEADER_LEN,
+                 "b", VCSFW_CMD_GET_VERSION);
   fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                            fpi_ssm_usb_transfer_cb, NULL);
 }
@@ -429,7 +429,8 @@ open_send_cmd19 (FpiSsm            *ssm,
   transfer->ssm = ssm;
   fpi_usb_transfer_fill_bulk (transfer, VALIDITY_EP_CMD_OUT,
                               VALIDITY_USB_SEND_HEADER_LEN);
-  transfer->buffer[0] = VCSFW_CMD_UNKNOWN_INIT;
+  validity_pack (transfer->buffer, VALIDITY_USB_SEND_HEADER_LEN,
+                 "b", VCSFW_CMD_UNKNOWN_INIT);
   fpi_usb_transfer_submit (transfer, VALIDITY_USB_TIMEOUT, NULL,
                            fpi_ssm_usb_transfer_cb, NULL);
 }
@@ -751,7 +752,9 @@ open_tls_derive_psk (FpiSsm            *ssm,
   GError *error = NULL;
   if (self->cmd_response_data && self->cmd_response_len > 6)
     {
-      guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+      guint32 flash_sz = 0;
+      validity_unpack (self->cmd_response_data, self->cmd_response_len,
+                       "wxx", &flash_sz);
       const guint8 *flash_data = self->cmd_response_data + 6;
       gsize flash_avail = self->cmd_response_len - 6;
 

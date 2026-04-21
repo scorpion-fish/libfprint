@@ -26,6 +26,7 @@
 #include "drivers_api.h"
 #include "fpi-byte-utils.h"
 #include "validity.h"
+#include "validity_pack.h"
 #include "validity_data.h"
 #include "validity_pair.h"
 #include "validity_tls.h"
@@ -83,11 +84,9 @@ validity_pair_parse_flash_info (const guint8          *data,
   if (!data || data_len < FLASH_INFO_HEADER_SIZE)
     return FALSE;
 
-  guint16 jid0       = FP_READ_UINT16_LE (data + 0);
-  guint16 jid1       = FP_READ_UINT16_LE (data + 2);
-  guint16 blocks     = FP_READ_UINT16_LE (data + 4);
-  guint16 blocksize  = FP_READ_UINT16_LE (data + 8);
-  guint16 pcnt       = FP_READ_UINT16_LE (data + 12);
+  guint16 jid0 = 0, jid1 = 0, blocks = 0, blocksize = 0, pcnt = 0;
+  validity_unpack (data, data_len, "hhhxxhxxh",
+                   &jid0, &jid1, &blocks, &blocksize, &pcnt);
 
   (void) jid0;
   (void) jid1;
@@ -127,11 +126,9 @@ validity_pair_serialize_partition (const ValidityPartition *part,
 {
   guint8 entry[12];
 
-  entry[0] = part->id;
-  entry[1] = part->type;
-  FP_WRITE_UINT16_LE (entry + 2, part->access_lvl);
-  FP_WRITE_UINT32_LE (entry + 4, part->offset);
-  FP_WRITE_UINT32_LE (entry + 8, part->size);
+  validity_pack (entry, sizeof (entry), "bbhww",
+                 part->id, part->type, part->access_lvl,
+                 part->offset, part->size);
 
   /* Copy 12-byte entry to output */
   memcpy (out, entry, 12);
@@ -154,16 +151,9 @@ validity_pair_serialize_partition (const ValidityPartition *part,
 static guint8 *
 build_header (guint16 id, const guint8 *body, gsize body_len, gsize *out_len)
 {
-  gsize total = 4 + body_len;
-  guint8 *buf = g_malloc (total);
-
-  FP_WRITE_UINT16_LE (buf, id);
-  FP_WRITE_UINT16_LE (buf + 2, (guint16) body_len);
-  if (body && body_len > 0)
-    memcpy (buf + 4, body, body_len);
-
-  *out_len = total;
-  return buf;
+  return validity_pack_new (out_len, "hhd",
+                            id, (guint16) body_len,
+                            body, body_len);
 }
 
 /* ================================================================
@@ -176,12 +166,9 @@ build_header (guint16 id, const guint8 *body, gsize body_len, gsize *out_len)
 static void
 serialize_flash_params (const ValidityFlashIcParams *ic, guint8 *out)
 {
-  FP_WRITE_UINT32_LE (out, ic->size);
-  FP_WRITE_UINT32_LE (out + 4, ic->sector_size);
-  out[8] = 0;
-  out[9] = 0;
-  out[10] = ic->sector_erase_cmd;
-  out[11] = 0;
+  validity_pack (out, 12, "wwxxbx",
+                 ic->size, ic->sector_size,
+                 ic->sector_erase_cmd);
 }
 
 /* ================================================================
@@ -294,11 +281,14 @@ validity_pair_make_cert (const guint8 *client_public_x,
   guint8 body[CERT_BODY_SIZE];
 
   memset (body, 0, sizeof (body));
-  FP_WRITE_UINT32_LE (body, 0x17);
-  FP_WRITE_UINT32_LE (body + 4, 0x20);
-  memcpy (body + 8, client_public_x, 32);
+  FpiByteWriter body_writer;
+  fpi_byte_writer_init_with_data (&body_writer, body, sizeof (body), TRUE);
+  fpi_byte_writer_put_uint32_le (&body_writer, 0x17);
+  fpi_byte_writer_put_uint32_le (&body_writer, 0x20);
+  fpi_byte_writer_put_data (&body_writer, client_public_x, 32);
   /* 36 zero bytes at offset 40..75 */
-  memcpy (body + 76, client_public_y, 32);
+  fpi_byte_writer_fill (&body_writer, 0, 36);
+  fpi_byte_writer_put_data (&body_writer, client_public_y, 32);
   /* 76 zero bytes at offset 108..183 */
 
   /* Sign body with HS key (ECDSA + SHA-256) */
@@ -327,14 +317,13 @@ validity_pair_make_cert (const guint8 *client_public_x,
 
   /* Build output: body + sig_len(4LE) + sig + zero-pad to 444 */
   guint8 *cert = g_malloc0 (VALIDITY_CLIENT_CERT_SIZE);
-  memcpy (cert, body, sizeof (body));
+  FpiByteWriter cert_writer;
+  fpi_byte_writer_init_with_data (&cert_writer, cert, VALIDITY_CLIENT_CERT_SIZE, FALSE);
+  fpi_byte_writer_put_data (&cert_writer, body, sizeof (body));
+  fpi_byte_writer_put_uint32_le (&cert_writer, (guint32) sig_len);
 
-  gsize offset = sizeof (body);
-  FP_WRITE_UINT32_LE (cert + offset, (guint32) sig_len);
-  offset += 4;
-
-  if (offset + sig_len <= VALIDITY_CLIENT_CERT_SIZE)
-    memcpy (cert + offset, sig_buf, sig_len);
+  if (fpi_byte_writer_get_pos (&cert_writer) + sig_len <= VALIDITY_CLIENT_CERT_SIZE)
+    fpi_byte_writer_put_data (&cert_writer, sig_buf, sig_len);
 
   *out_len = VALIDITY_CLIENT_CERT_SIZE;
   return cert;
@@ -404,9 +393,10 @@ validity_pair_encrypt_key (const guint8 *client_private,
   gsize blob_len = 1 + iv_ct_len + 32;  /* prefix + iv+ct + hmac */
   guint8 *blob = g_malloc (blob_len);
 
-  blob[0] = VALIDITY_ENCRYPTED_KEY_PREFIX;
-  memcpy (blob + 1, iv, sizeof (iv));
-  memcpy (blob + 1 + sizeof (iv), ciphertext, ct_len);
+  validity_pack (blob, blob_len, "bdd",
+                 VALIDITY_ENCRYPTED_KEY_PREFIX,
+                 iv, (gsize) sizeof (iv),
+                 ciphertext, (gsize) ct_len);
 
   /* HMAC-SHA256 over iv + ciphertext */
   unsigned int hmac_len = 32;
@@ -500,18 +490,10 @@ validity_pair_build_partition_flash_cmd (const ValidityFlashIcParams *flash_ic,
   gsize cmd_prefix_len = 5;
   gsize total = cmd_prefix_len + hdr0_len + hdr1_len + hdr5_len + hdr3_len;
   guint8 *cmd = g_malloc0 (total);
-
-  cmd[0] = 0x4f;
-  /* bytes 1..4 are zero (already from g_malloc0) */
-
-  gsize offset = cmd_prefix_len;
-  memcpy (cmd + offset, hdr0, hdr0_len);
-  offset += hdr0_len;
-  memcpy (cmd + offset, hdr1, hdr1_len);
-  offset += hdr1_len;
-  memcpy (cmd + offset, hdr5, hdr5_len);
-  offset += hdr5_len;
-  memcpy (cmd + offset, hdr3, hdr3_len);
+  validity_pack (cmd, total, "bxxxxdddd",
+                 (guint8) 0x4f,
+                 hdr0, hdr0_len, hdr1, hdr1_len,
+                 hdr5, hdr5_len, hdr3, hdr3_len);
 
   *out_len = total;
   return cmd;
@@ -542,8 +524,7 @@ append_flash_block (guint8 *buf, gsize offset, guint16 id,
                     const guint8 *body, gsize body_len)
 {
   /* Header: [id:2LE][size:2LE] */
-  FP_WRITE_UINT16_LE (buf + offset, id);
-  FP_WRITE_UINT16_LE (buf + offset + 2, (guint16) body_len);
+  validity_pack (buf + offset, 4, "hh", id, (guint16) body_len);
   offset += 4;
 
   /* SHA-256 of body */
@@ -681,12 +662,13 @@ pair_verify_tls_send (FpiSsm            *ssm,
   /* Read flash partition 1 (TLS cert store) to verify keys exist */
   guint8 cmd[13];
 
-  cmd[0] = VCSFW_CMD_READ_FLASH;
-  cmd[1] = 0x01;           /* partition */
-  cmd[2] = 0x01;           /* access flag */
-  FP_WRITE_UINT16_LE (&cmd[3], 0x0000);
-  FP_WRITE_UINT32_LE (&cmd[5], 0x0000);
-  FP_WRITE_UINT32_LE (&cmd[9], 0x1000);
+  validity_pack (cmd, sizeof (cmd), "bbbhww",
+                 VCSFW_CMD_READ_FLASH,
+                 (guint8) 0x01,   /* partition */
+                 (guint8) 0x01,   /* access flag */
+                 (guint16) 0x0000,
+                 (guint32) 0x0000,
+                 (guint32) 0x1000);
   vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
 }
 
@@ -702,7 +684,11 @@ pair_verify_tls_recv (FpiSsm            *ssm,
   if (self->cmd_response_status == VCSFW_STATUS_OK &&
       self->cmd_response_data && self->cmd_response_len > 6)
     {
-      guint32 flash_sz = FP_READ_UINT32_LE (self->cmd_response_data);
+      FpiByteReader resp_reader;
+      fpi_byte_reader_init (&resp_reader, self->cmd_response_data,
+                            self->cmd_response_len);
+      guint32 flash_sz = 0;
+      fpi_byte_reader_get_uint32_le (&resp_reader, &flash_sz);
       const guint8 *flash_data = self->cmd_response_data + 6;
       gsize flash_avail = self->cmd_response_len - 6;
 
@@ -710,22 +696,22 @@ pair_verify_tls_recv (FpiSsm            *ssm,
         flash_sz = flash_avail;
 
       /* Quick check: scan for block IDs 3 (cert), 4 (privkey), 6 (ecdh) */
-      const guint8 *pos = flash_data;
-      gsize remaining = flash_sz;
+      FpiByteReader block_reader;
+      fpi_byte_reader_init (&block_reader, flash_data, flash_sz);
       gboolean found_priv = FALSE, found_ecdh = FALSE, found_cert = FALSE;
 
-      while (remaining >= 36)  /* header(4) + hash(32) */
+      while (fpi_byte_reader_get_remaining (&block_reader) >= 36)  /* header(4) + hash(32) */
         {
-          guint16 block_id = FP_READ_UINT16_LE (pos);
-          guint16 block_size = FP_READ_UINT16_LE (pos + 2);
+          guint16 block_id = 0, block_size = 0;
+          fpi_byte_reader_get_uint16_le (&block_reader, &block_id);
+          fpi_byte_reader_get_uint16_le (&block_reader, &block_size);
 
           if (block_id == 0xFFFF)
             break;
 
-          pos += 36;   /* skip header + hash */
-          remaining -= 36;
+          fpi_byte_reader_skip (&block_reader, 32);  /* hash */
 
-          if (block_size > remaining)
+          if (block_size > fpi_byte_reader_get_remaining (&block_reader))
             break;
 
           if (block_id == 4)
@@ -735,8 +721,7 @@ pair_verify_tls_recv (FpiSsm            *ssm,
           if (block_id == 3)
             found_cert = TRUE;
 
-          pos += block_size;
-          remaining -= block_size;
+          fpi_byte_reader_skip (&block_reader, block_size);
         }
 
       have_keys = found_priv && found_ecdh && found_cert;
@@ -936,7 +921,9 @@ pair_partition_flash_recv (FpiSsm            *ssm,
   /* Response: [cert_len:4LE][cert_data:cert_len][...] */
   if (self->cmd_response_data && self->cmd_response_len >= 4)
     {
-      guint32 cert_len = FP_READ_UINT32_LE (self->cmd_response_data);
+      guint32 cert_len = 0;
+      validity_unpack (self->cmd_response_data, self->cmd_response_len,
+                       "w", &cert_len);
       if (cert_len <= self->cmd_response_len - 4)
         {
           ps->server_cert = g_memdup2 (self->cmd_response_data + 4,
@@ -957,9 +944,11 @@ pair_factory_reset_send (FpiSsm            *ssm,
   /* CMD 0x10 + 0x61 zero bytes: wipes flash partition table.
    * python-validity: usb.cmd(b'\x10' + b'\0' * 0x61) */
   guint8 cmd[98];
+  FpiByteWriter writer;
 
-  memset (cmd, 0, sizeof (cmd));
-  cmd[0] = 0x10;
+  fpi_byte_writer_init_with_data (&writer, cmd, sizeof (cmd), FALSE);
+  fpi_byte_writer_put_uint8 (&writer, 0x10);
+  fpi_byte_writer_fill (&writer, 0, sizeof (cmd) - 1);
   vcsfw_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
 }
 
@@ -1023,7 +1012,9 @@ pair_cmd50_process (FpiSsm            *ssm,
       return;
     }
 
-  guint32 resp_len = FP_READ_UINT32_LE (self->cmd_response_data);
+  guint32 resp_len = 0;
+  validity_unpack (self->cmd_response_data, self->cmd_response_len,
+                   "w", &resp_len);
   const guint8 *ecdh_data = self->cmd_response_data +
                             self->cmd_response_len - 400;
 
@@ -1229,8 +1220,9 @@ pair_erase_send (FpiSsm            *ssm,
   /* CMD 0x3f: erase partition */
   guint8 cmd[2];
 
-  cmd[0] = VCSFW_CMD_ERASE_FLASH;
-  cmd[1] = pair_erase_partition_ids[ps->erase_step];
+  validity_pack (cmd, sizeof (cmd), "bb",
+                 VCSFW_CMD_ERASE_FLASH,
+                 pair_erase_partition_ids[ps->erase_step]);
   vcsfw_tls_cmd_send (self, ssm, cmd, sizeof (cmd), NULL);
 }
 
@@ -1320,13 +1312,13 @@ pair_write_flash_send (FpiSsm            *ssm,
   gsize cmd_len = 1 + 1 + 1 + 2 + 4 + 4 + flash_len;
   guint8 *cmd = g_malloc0 (cmd_len);
 
-  cmd[0] = VCSFW_CMD_WRITE_FLASH;
-  cmd[1] = 1;  /* partition 1 (cert store) */
-  cmd[2] = 1;  /* flag */
-  /* cmd[3..4] = 0 (reserved, from g_malloc0) */
-  FP_WRITE_UINT32_LE (cmd + 5, 0);  /* offset = 0 */
-  FP_WRITE_UINT32_LE (cmd + 9, (guint32) flash_len);
-  memcpy (cmd + 13, flash_data, flash_len);
+  validity_pack (cmd, cmd_len, "bbbxxwwd",
+                 VCSFW_CMD_WRITE_FLASH,
+                 (guint8) 1,   /* partition 1 (cert store) */
+                 (guint8) 1,   /* flag */
+                 (guint32) 0,  /* offset = 0 */
+                 (guint32) flash_len,
+                 flash_data, (gsize) flash_len);
 
   fp_info ("Writing TLS flash: %" G_GSIZE_FORMAT " bytes to partition 1",
            flash_len);

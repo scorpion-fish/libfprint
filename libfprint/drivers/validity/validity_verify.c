@@ -43,8 +43,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
-#include "fpi-byte-utils.h"
+#include "validity_pack.h"
 #include "fpi-print.h"
 #include "validity.h"
 #include "vcsfw_protocol.h"
@@ -259,16 +258,20 @@ validity_parse_match_result (const guint8        *data,
       switch (tag)
         {
         case 1: /* user_dbid (4 bytes LE) */
-          if (entry_len >= 4)
-            {
-              result->user_dbid = FP_READ_UINT32_LE (entry_data);
+          {
+            FpiByteReader entry_reader;
+            fpi_byte_reader_init (&entry_reader, entry_data, entry_len);
+            if (fpi_byte_reader_get_uint32_le (&entry_reader, &result->user_dbid))
               result->matched = TRUE;
-            }
+          }
           break;
 
         case 3: /* subtype (2 bytes LE) */
-          if (entry_len >= 2)
-            result->subtype = FP_READ_UINT16_LE (entry_data);
+          {
+            FpiByteReader entry_reader;
+            fpi_byte_reader_init (&entry_reader, entry_data, entry_len);
+            fpi_byte_reader_get_uint16_le (&entry_reader, &result->subtype);
+          }
           break;
 
         case 4: /* hash (variable) */

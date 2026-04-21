@@ -21,8 +21,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
-#include "fpi-byte-utils.h"
+#include "validity_pack.h"
 #include "vcsfw_protocol.h"
 
 /* ---- VcsfwCmdData lifecycle ---- */
@@ -52,8 +51,6 @@ vcsfw_cmd_data_free (gpointer data)
   g_free (cmd_data->cmd_data);
   g_free (cmd_data);
 }
-
-/* ---- Receive callback ---- */
 
 static void
 cmd_receive_cb (FpiUsbTransfer *transfer,
@@ -86,7 +83,7 @@ cmd_receive_cb (FpiUsbTransfer *transfer,
       return;
     }
 
-  status = FP_READ_UINT16_LE (transfer->buffer);
+  validity_unpack (transfer->buffer, transfer->actual_length, "h", &status);
 
   fp_dbg ("VCSFW response: status=0x%04x, len=%" G_GSSIZE_FORMAT,
           status, transfer->actual_length - 2);
@@ -118,8 +115,6 @@ cmd_receive_cb (FpiUsbTransfer *transfer,
   /* If the callback didn't fail the SSM, advance it */
   fpi_ssm_mark_completed (transfer->ssm);
 }
-
-/* ---- Command/Response SSM ---- */
 
 void
 vcsfw_cmd_run_state (FpiSsm   *ssm,
@@ -154,8 +149,6 @@ vcsfw_cmd_run_state (FpiSsm   *ssm,
       break;
     }
 }
-
-/* ---- High-level command sender ---- */
 
 static void
 cmd_ssm_done (FpiSsm   *ssm,
@@ -263,7 +256,7 @@ tls_cmd_receive_cb (FpiUsbTransfer *transfer,
       return;
     }
 
-  status = FP_READ_UINT16_LE (decrypted);
+  validity_unpack (decrypted, decrypted_len, "h", &status);
 
   fp_dbg ("VCSFW TLS response: status=0x%04x, len=%" G_GSIZE_FORMAT,
           status, decrypted_len - 2);
@@ -378,47 +371,22 @@ vcsfw_parse_version (const guint8        *data,
                      gsize                data_len,
                      ValidityVersionInfo *info)
 {
-  FpiByteReader reader;
+  const guint8 *serial;
 
   g_return_val_if_fail (data != NULL, FALSE);
   g_return_val_if_fail (info != NULL, FALSE);
 
-  fpi_byte_reader_init (&reader, data, data_len);
-
-  if (!fpi_byte_reader_get_uint32_le (&reader, &info->build_time))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint32_le (&reader, &info->build_num))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->version_major))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->version_minor))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->target))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->product))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->silicon_rev))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->formal_release))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->platform))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->patch))
+  if (!validity_unpack (data, data_len, "wwbbbbbbbbdhbb",
+                        &info->build_time, &info->build_num,
+                        &info->version_major, &info->version_minor,
+                        &info->target, &info->product,
+                        &info->silicon_rev, &info->formal_release,
+                        &info->platform, &info->patch,
+                        &serial, (gsize) sizeof (info->serial_number),
+                        &info->security,
+                        &info->iface, &info->device_type))
     return FALSE;
 
-  {
-    const guint8 *serial;
-    if (!fpi_byte_reader_get_data (&reader, sizeof (info->serial_number), &serial))
-      return FALSE;
-    memcpy (info->serial_number, serial, sizeof (info->serial_number));
-  }
-
-  if (!fpi_byte_reader_get_uint16_le (&reader, &info->security))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->iface))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint8 (&reader, &info->device_type))
-    return FALSE;
-
+  memcpy (info->serial_number, serial, sizeof (info->serial_number));
   return TRUE;
 }

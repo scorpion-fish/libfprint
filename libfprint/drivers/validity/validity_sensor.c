@@ -21,8 +21,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
-#include "fpi-byte-utils.h"
+#include "validity_pack.h"
 #include "validity_sensor.h"
 
 /* ================================================================
@@ -344,22 +343,13 @@ validity_sensor_parse_identify (const guint8        *data,
                                 gsize                data_len,
                                 ValiditySensorIdent *out)
 {
-  FpiByteReader reader;
   guint32 zeroes;
 
   g_return_val_if_fail (data != NULL, FALSE);
   g_return_val_if_fail (out != NULL, FALSE);
 
-  fpi_byte_reader_init (&reader, data, data_len);
-
-  if (!fpi_byte_reader_get_uint32_le (&reader, &zeroes))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint16_le (&reader, &out->hw_version))
-    return FALSE;
-  if (!fpi_byte_reader_get_uint16_le (&reader, &out->hw_major))
-    return FALSE;
-
-  return TRUE;
+  return validity_unpack (data, data_len, "whh",
+                          &zeroes, &out->hw_version, &out->hw_major);
 }
 
 /* ================================================================
@@ -430,12 +420,9 @@ validity_sensor_build_factory_bits_cmd (guint16 tag,
   if (buf_len < FACTORY_BITS_CMD_LEN)
     return 0;
 
-  buf[0] = 0x6f; /* VCSFW_CMD_GET_FACTORY_BITS */
-  FP_WRITE_UINT16_LE (&buf[1], tag);
-  FP_WRITE_UINT16_LE (&buf[3], 0);
-  FP_WRITE_UINT32_LE (&buf[5], 0);
-
-  return FACTORY_BITS_CMD_LEN;
+  return validity_pack (buf, buf_len, "bhhw",
+                        0x6f, /* VCSFW_CMD_GET_FACTORY_BITS */
+                        tag, (guint16) 0, (guint32) 0);
 }
 
 /* ================================================================

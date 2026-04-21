@@ -26,7 +26,7 @@
 #define FP_COMPONENT "validity"
 
 #include "drivers_api.h"
-#include "fpi-byte-reader.h"
+#include "validity_pack.h"
 #include "fpi-byte-utils.h"
 #include "validity_db.h"
 #include "validity.h"
@@ -93,12 +93,7 @@ validity_record_children_clear (ValidityRecordChildren *children)
 guint8 *
 validity_db_build_cmd_info (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 1);
-
-  cmd[0] = VCSFW_CMD_DB_INFO;
-  *out_len = 1;
-
-  return cmd;
+  return validity_pack_new (out_len, "b", VCSFW_CMD_DB_INFO);
 }
 
 /* cmd 0x4B: Get user storage
@@ -108,23 +103,15 @@ validity_db_build_cmd_get_user_storage (const gchar *name,
                                         gsize       *out_len)
 {
   gsize name_len = 0;
-  gsize cmd_len;
-  guint8 *cmd;
 
   if (name && name[0] != '\0')
     name_len = strlen (name) + 1; /* include NUL terminator */
 
-  cmd_len = 1 + 2 + 2 + name_len;
-  cmd = g_new0 (guint8, cmd_len);
-
-  cmd[0] = VCSFW_CMD_GET_USER_STORAGE;
-  FP_WRITE_UINT16_LE (&cmd[1], 0);          /* dbid = 0 (lookup by name) */
-  FP_WRITE_UINT16_LE (&cmd[3], name_len);
-  if (name_len > 0)
-    memcpy (&cmd[5], name, name_len);
-
-  *out_len = cmd_len;
-  return cmd;
+  return validity_pack_new (out_len, "bhhd",
+                            VCSFW_CMD_GET_USER_STORAGE,
+                            0,                            /* dbid = 0 (lookup by name) */
+                            (int) name_len,
+                            (const guint8 *) name, name_len);
 }
 
 /* cmd 0x4A: Get user by dbid
@@ -133,15 +120,8 @@ guint8 *
 validity_db_build_cmd_get_user (guint16 dbid,
                                 gsize  *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 7);
-
-  cmd[0] = VCSFW_CMD_GET_USER;
-  FP_WRITE_UINT16_LE (&cmd[1], dbid);
-  FP_WRITE_UINT16_LE (&cmd[3], 0);
-  FP_WRITE_UINT16_LE (&cmd[5], 0);
-
-  *out_len = 7;
-  return cmd;
+  return validity_pack_new (out_len, "bhhh",
+                            VCSFW_CMD_GET_USER, dbid, 0, 0);
 }
 
 /* cmd 0x4A: Lookup user by identity within a storage
@@ -152,18 +132,12 @@ validity_db_build_cmd_lookup_user (guint16       storage_dbid,
                                    gsize         identity_len,
                                    gsize        *out_len)
 {
-  gsize cmd_len = 1 + 2 + 2 + 2 + identity_len;
-  guint8 *cmd = g_new0 (guint8, cmd_len);
-
-  cmd[0] = VCSFW_CMD_GET_USER;
-  FP_WRITE_UINT16_LE (&cmd[1], 0);            /* dbid = 0 (lookup by identity) */
-  FP_WRITE_UINT16_LE (&cmd[3], storage_dbid);
-  FP_WRITE_UINT16_LE (&cmd[5], identity_len);
-  if (identity_len > 0)
-    memcpy (&cmd[7], identity, identity_len);
-
-  *out_len = cmd_len;
-  return cmd;
+  return validity_pack_new (out_len, "bhhhd",
+                            VCSFW_CMD_GET_USER,
+                            0,                            /* dbid = 0 (lookup by identity) */
+                            (int) storage_dbid,
+                            (int) identity_len,
+                            identity, identity_len);
 }
 
 /* cmd 0x49: Get record value
@@ -172,13 +146,8 @@ guint8 *
 validity_db_build_cmd_get_record_value (guint16 dbid,
                                         gsize  *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 3);
-
-  cmd[0] = VCSFW_CMD_GET_RECORD_VALUE;
-  FP_WRITE_UINT16_LE (&cmd[1], dbid);
-
-  *out_len = 3;
-  return cmd;
+  return validity_pack_new (out_len, "bh",
+                            VCSFW_CMD_GET_RECORD_VALUE, dbid);
 }
 
 /* cmd 0x46: Get record children
@@ -187,13 +156,8 @@ guint8 *
 validity_db_build_cmd_get_record_children (guint16 dbid,
                                            gsize  *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 3);
-
-  cmd[0] = VCSFW_CMD_GET_RECORD_CHILDREN;
-  FP_WRITE_UINT16_LE (&cmd[1], dbid);
-
-  *out_len = 3;
-  return cmd;
+  return validity_pack_new (out_len, "bh",
+                            VCSFW_CMD_GET_RECORD_CHILDREN, dbid);
 }
 
 /* cmd 0x47: New record
@@ -206,19 +170,11 @@ validity_db_build_cmd_new_record (guint16       parent,
                                   gsize         data_len,
                                   gsize        *out_len)
 {
-  gsize cmd_len = 1 + 2 + 2 + 2 + 2 + data_len;
-  guint8 *cmd = g_new0 (guint8, cmd_len);
-
-  cmd[0] = VCSFW_CMD_NEW_RECORD;
-  FP_WRITE_UINT16_LE (&cmd[1], parent);
-  FP_WRITE_UINT16_LE (&cmd[3], type);
-  FP_WRITE_UINT16_LE (&cmd[5], storage);
-  FP_WRITE_UINT16_LE (&cmd[7], data_len);
-  if (data_len > 0)
-    memcpy (&cmd[9], data, data_len);
-
-  *out_len = cmd_len;
-  return cmd;
+  return validity_pack_new (out_len, "bhhhhd",
+                            VCSFW_CMD_NEW_RECORD,
+                            (int) parent, (int) type,
+                            (int) storage, (int) data_len,
+                            data, data_len);
 }
 
 /* cmd 0x48: Delete record
@@ -227,25 +183,15 @@ guint8 *
 validity_db_build_cmd_del_record (guint16 dbid,
                                   gsize  *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 3);
-
-  cmd[0] = VCSFW_CMD_DEL_RECORD;
-  FP_WRITE_UINT16_LE (&cmd[1], dbid);
-
-  *out_len = 3;
-  return cmd;
+  return validity_pack_new (out_len, "bh",
+                            VCSFW_CMD_DEL_RECORD, dbid);
 }
 
 /* cmd 0x1a: Call cleanups (commit pending writes) */
 guint8 *
 validity_db_build_cmd_call_cleanups (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 1);
-
-  cmd[0] = 0x1a;
-  *out_len = 1;
-
-  return cmd;
+  return validity_pack_new (out_len, "b", 0x1a);
 }
 
 /* cmd 0x69: Create enrollment / End enrollment
@@ -255,13 +201,9 @@ guint8 *
 validity_db_build_cmd_create_enrollment (gboolean start,
                                          gsize   *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 5);
-
-  cmd[0] = VCSFW_CMD_CREATE_ENROLLMENT;
-  FP_WRITE_UINT32_LE (&cmd[1], start ? 1 : 0);
-
-  *out_len = 5;
-  return cmd;
+  return validity_pack_new (out_len, "bw",
+                            VCSFW_CMD_CREATE_ENROLLMENT,
+                            (guint32) (start ? 1 : 0));
 }
 
 /* cmd 0x68: Enrollment update start
@@ -270,14 +212,9 @@ guint8 *
 validity_db_build_cmd_enrollment_update_start (guint32 key,
                                                gsize  *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 9);
-
-  cmd[0] = VCSFW_CMD_ENROLLMENT_UPDATE_START;
-  FP_WRITE_UINT32_LE (&cmd[1], key);
-  FP_WRITE_UINT32_LE (&cmd[5], 0);
-
-  *out_len = 9;
-  return cmd;
+  return validity_pack_new (out_len, "bww",
+                            VCSFW_CMD_ENROLLMENT_UPDATE_START,
+                            key, (guint32) 0);
 }
 
 /* cmd 0x6B: Enrollment update (with template data)
@@ -287,15 +224,9 @@ validity_db_build_cmd_enrollment_update (const guint8 *prev_data,
                                          gsize         prev_len,
                                          gsize        *out_len)
 {
-  gsize cmd_len = 1 + prev_len;
-  guint8 *cmd = g_new0 (guint8, cmd_len);
-
-  cmd[0] = VCSFW_CMD_ENROLLMENT_UPDATE;
-  if (prev_len > 0)
-    memcpy (&cmd[1], prev_data, prev_len);
-
-  *out_len = cmd_len;
-  return cmd;
+  return validity_pack_new (out_len, "bd",
+                            VCSFW_CMD_ENROLLMENT_UPDATE,
+                            prev_data, prev_len);
 }
 
 /* cmd 0x51: Get program status
@@ -305,26 +236,16 @@ guint8 *
 validity_db_build_cmd_get_prg_status (gboolean extended,
                                       gsize   *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 5);
-
-  cmd[0] = VCSFW_CMD_GET_PRG_STATUS;
-  if (extended)
-    cmd[2] = 0x20;  /* 0x00200000 LE = 00 00 20 00 */
-
-  *out_len = 5;
-  return cmd;
+  return validity_pack_new (out_len, "bw",
+                            VCSFW_CMD_GET_PRG_STATUS,
+                            (guint32) (extended ? 0x2000 : 0));
 }
 
 /* cmd 0x04: Capture stop */
 guint8 *
 validity_db_build_cmd_capture_stop (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 1);
-
-  cmd[0] = VCSFW_CMD_CAPTURE_STOP;
-  *out_len = 1;
-
-  return cmd;
+  return validity_pack_new (out_len, "b", VCSFW_CMD_CAPTURE_STOP);
 }
 
 /* cmd 0x5E: Match finger
@@ -333,21 +254,14 @@ validity_db_build_cmd_capture_stop (gsize *out_len)
 guint8 *
 validity_db_build_cmd_match_finger (gsize *out_len)
 {
-  /* python-validity: pack('<BBBHHHHH', 0x56, 2, 0xFF, 0, 0, 1, 0, 0)
-   * = B(1)+B(1)+B(1)+H(2)+H(2)+H(2)+H(2)+H(2) = 13 bytes */
-  guint8 *cmd = g_new0 (guint8, 13);
-
-  cmd[0] = VCSFW_CMD_MATCH_FINGER;
-  cmd[1] = 0x02;  /* match type: match against any storage/user */
-  cmd[2] = 0xFF;  /* match against all subtypes */
-  FP_WRITE_UINT16_LE (&cmd[3], 0);   /* stg_id = any */
-  FP_WRITE_UINT16_LE (&cmd[5], 0);   /* usr_id = any */
-  FP_WRITE_UINT16_LE (&cmd[7], 1);   /* unknown, always 1 */
-  FP_WRITE_UINT16_LE (&cmd[9], 0);
-  FP_WRITE_UINT16_LE (&cmd[11], 0);
-
-  *out_len = 13;
-  return cmd;
+  return validity_pack_new (out_len, "bbbhhhhh",
+                            VCSFW_CMD_MATCH_FINGER,
+                            0x02,  /* match type: match against any storage/user */
+                            0xFF,  /* match against all subtypes */
+                            0,     /* stg_id = any */
+                            0,     /* usr_id = any */
+                            1,     /* unknown, always 1 */
+                            0, 0);
 }
 
 /* cmd 0x60: Get match result
@@ -355,13 +269,8 @@ validity_db_build_cmd_match_finger (gsize *out_len)
 guint8 *
 validity_db_build_cmd_get_match_result (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 5);
-
-  cmd[0] = VCSFW_CMD_GET_MATCH_RESULT;
-  /* remaining 4 bytes are 0 */
-
-  *out_len = 5;
-  return cmd;
+  return validity_pack_new (out_len, "bw",
+                            VCSFW_CMD_GET_MATCH_RESULT, (guint32) 0);
 }
 
 /* cmd 0x62: Match cleanup
@@ -369,13 +278,8 @@ validity_db_build_cmd_get_match_result (gsize *out_len)
 guint8 *
 validity_db_build_cmd_match_cleanup (gsize *out_len)
 {
-  guint8 *cmd = g_new0 (guint8, 5);
-
-  cmd[0] = VCSFW_CMD_MATCH_CLEANUP;
-  /* remaining 4 bytes are 0 */
-
-  *out_len = 5;
-  return cmd;
+  return validity_pack_new (out_len, "bw",
+                            VCSFW_CMD_MATCH_CLEANUP, (guint32) 0);
 }
 
 /* ================================================================
@@ -671,11 +575,7 @@ validity_db_parse_new_record_id (const guint8 *data,
   g_return_val_if_fail (data != NULL, FALSE);
   g_return_val_if_fail (out_record_id != NULL, FALSE);
 
-  if (data_len < 2)
-    return FALSE;
-
-  *out_record_id = FP_READ_UINT16_LE (data);
-  return TRUE;
+  return validity_unpack (data, data_len, "h", out_record_id);
 }
 
 /* ================================================================
@@ -693,28 +593,27 @@ guint8 *
 validity_db_build_identity (const gchar *uuid_str,
                             gsize       *out_len)
 {
+  FpiByteWriter writer;
   gsize uuid_len;
   gsize payload_len;
   gsize total_len;
-  guint8 *buf;
 
   g_return_val_if_fail (uuid_str != NULL, NULL);
 
   uuid_len = strlen (uuid_str);
-
-  /* type(4) + len(4) + uuid bytes */
   payload_len = 4 + 4 + uuid_len;
-
-  /* Pad to minimum identity size as python-validity does */
   total_len = MAX (payload_len, VALIDITY_IDENTITY_MIN_SIZE);
-  buf = g_new0 (guint8, total_len);
 
-  FP_WRITE_UINT32_LE (&buf[0], VALIDITY_IDENTITY_TYPE_SID);
-  FP_WRITE_UINT32_LE (&buf[4], uuid_len);
-  memcpy (&buf[8], uuid_str, uuid_len);
+  fpi_byte_writer_init_with_size (&writer, total_len, FALSE);
+  fpi_byte_writer_put_uint32_le (&writer, VALIDITY_IDENTITY_TYPE_SID);
+  fpi_byte_writer_put_uint32_le (&writer, uuid_len);
+  fpi_byte_writer_put_data (&writer, (const guint8 *) uuid_str, uuid_len);
+  /* Pad to minimum identity size */
+  if (total_len > payload_len)
+    fpi_byte_writer_fill (&writer, 0, total_len - payload_len);
 
-  *out_len = total_len;
-  return buf;
+  *out_len = fpi_byte_writer_get_pos (&writer);
+  return fpi_byte_writer_reset_and_get_data (&writer);
 }
 
 /* Build finger data for new_finger (from python-validity make_finger_data)
@@ -732,45 +631,37 @@ validity_db_build_finger_data (guint16       subtype,
                                gsize         tid_len,
                                gsize        *out_len)
 {
+  FpiByteWriter writer;
   gsize template_block = 4 + template_len;  /* tag(2) + len(2) + data */
   gsize tid_block = 4 + tid_len;
   gsize tinfo_len = template_block + tid_block;
-  gsize header_len = 8;  /* subtype(2) + flags(2) + tinfo_len(2) + 0x20(2) */
-  gsize total = header_len + tinfo_len + 0x20;  /* + padding */
-  guint8 *buf = g_new0 (guint8, total);
-  gsize pos = 0;
+  gsize total = 8 + tinfo_len + 0x20;  /* header + data + padding */
+
+  fpi_byte_writer_init_with_size (&writer, total, FALSE);
 
   /* Header */
-  FP_WRITE_UINT16_LE (&buf[pos], subtype);
-  pos += 2;
-  FP_WRITE_UINT16_LE (&buf[pos], 3);  /* flags */
-  pos += 2;
-  FP_WRITE_UINT16_LE (&buf[pos], tinfo_len);
-  pos += 2;
-  FP_WRITE_UINT16_LE (&buf[pos], 0x20);
-  pos += 2;
+  fpi_byte_writer_put_uint16_le (&writer, subtype);
+  fpi_byte_writer_put_uint16_le (&writer, 3);  /* flags */
+  fpi_byte_writer_put_uint16_le (&writer, tinfo_len);
+  fpi_byte_writer_put_uint16_le (&writer, 0x20);
 
   /* Template block */
-  FP_WRITE_UINT16_LE (&buf[pos], 1);  /* tag */
-  pos += 2;
-  FP_WRITE_UINT16_LE (&buf[pos], template_len);
-  pos += 2;
+  fpi_byte_writer_put_uint16_le (&writer, 1);  /* tag */
+  fpi_byte_writer_put_uint16_le (&writer, template_len);
   if (template_len > 0)
-    memcpy (&buf[pos], template_data, template_len);
-  pos += template_len;
+    fpi_byte_writer_put_data (&writer, template_data, template_len);
 
   /* TID block */
-  FP_WRITE_UINT16_LE (&buf[pos], 2);  /* tag */
-  pos += 2;
-  FP_WRITE_UINT16_LE (&buf[pos], tid_len);
-  pos += 2;
+  fpi_byte_writer_put_uint16_le (&writer, 2);  /* tag */
+  fpi_byte_writer_put_uint16_le (&writer, tid_len);
   if (tid_len > 0)
-    memcpy (&buf[pos], tid, tid_len);
+    fpi_byte_writer_put_data (&writer, tid, tid_len);
 
-  /* Remaining 0x20 bytes are zero-filled from g_new0 */
+  /* Padding */
+  fpi_byte_writer_fill (&writer, 0, 0x20);
 
-  *out_len = total;
-  return buf;
+  *out_len = fpi_byte_writer_get_pos (&writer);
+  return fpi_byte_writer_reset_and_get_data (&writer);
 }
 
 /* ================================================================
