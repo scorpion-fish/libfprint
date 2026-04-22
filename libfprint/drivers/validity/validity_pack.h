@@ -63,6 +63,8 @@ validity_pack_one (FpiByteWriter *w,
       {
         const guint8 *d = va_arg (*ap, const guint8 *);
         gsize len = va_arg (*ap, gsize);
+        if (len == 0)
+          return TRUE;
         return fpi_byte_writer_put_data (w, d, len);
       }
 
