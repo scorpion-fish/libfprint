@@ -60,6 +60,7 @@ drivers_tests = [
 	'realtek',
 	'realtek-5816',
     'focaltech_moc',
+    'validity',
 ]
 
 if get_option('introspection')
@@ -321,6 +322,26 @@ foreach test_name: unit_tests
         },
     )
 endforeach
+
+# Validity unit tests (needs driver library + OpenSSL)
+if 'validity' in supported_drivers
+    openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
+    if openssl_dep.found()
+        validity_test = executable('test-validity',
+            sources: 'test-validity.c',
+            dependencies: [ libfprint_private_dep, openssl_dep ],
+            c_args: common_cflags,
+            link_with: libfprint_drivers,
+            link_whole: test_utils,
+            install: false,
+        )
+        test('validity',
+            validity_test,
+            suite: ['unit-tests'],
+            env: envs,
+        )
+    endif
+endif
 
 # Run udev rule generator with fatal warnings
 envs.set('UDEV_HWDB', udev_hwdb.full_path())
