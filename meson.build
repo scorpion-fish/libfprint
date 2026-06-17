@@ -145,6 +145,7 @@ default_drivers = [
     'fpcmoc',
     'realtek',
     'focaltech_moc',
+    'elanmoc2',
 ]
 
 spi_drivers = [
@@ -170,6 +171,7 @@ endian_independent_drivers = virtual_drivers + [
     'elanmoc',
     'etes603',
     'focaltech_moc',
+    'elanmoc2',
     'nb1010',
     'realtek',
     'synaptics',
