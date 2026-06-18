@@ -150,7 +150,8 @@ default_drivers = [
 ]
 
 spi_drivers = [
-    'elanspi'
+    'elanspi',
+    'mafp8800',
 ]
 
 if have_spi
@@ -215,6 +216,7 @@ driver_helper_mapping = {
     'aes4000' : [ 'aeslib', 'aes3k' ],
     'uru4000' : [ 'openssl' ],
     'elanspi' : [ 'udev' ],
+    'mafp8800' : [ 'udev' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
