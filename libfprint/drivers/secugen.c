@@ -855,7 +855,7 @@ secugen_frame_chunk_cb (FpiUsbTransfer *transfer,
 
   /* Outside emulation a complete sensor frame is expected. */
   if (self->bulk_offset < SECUGEN_RAW_SIZE &&
-      g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") != 0)
+      fpi_device_emulation_mode_enabled (dev))
     {
       fp_warn ("Short image data: got %" G_GSIZE_FORMAT ", expected %d",
                self->bulk_offset, SECUGEN_RAW_SIZE);
@@ -2217,7 +2217,7 @@ dev_change_state (FpImageDevice      *dev,
     case FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_ON:
       fp_dbg ("Awaiting finger (image-based detection)");
 
-      /* Under FP_DEVICE_EMULATION (set by the umockdev test harness so
+      /* Under fpi_device_emulation (set by the umockdev test harness so
        * drivers can adapt to replay; see tests/meson.build) skip the
        * timer-driven detect poll: each poll consumes a full ~658KB frame,
        * so exercising it in replay would require recording an unbounded
@@ -2225,7 +2225,7 @@ dev_change_state (FpImageDevice      *dev,
        * starts with the finger already present, so report it directly -
        * the same approach other drivers use for replay-incompatible
        * hardware behavior (e.g. elanspi's HID reset skip). */
-      if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") == 0)
+      if (fpi_device_emulation_mode_enabled (FP_DEVICE (self)))
         {
           fpi_image_device_report_finger_status (dev, TRUE);
           break;
