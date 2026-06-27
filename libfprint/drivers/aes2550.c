@@ -506,12 +506,27 @@ dev_activate (FpImageDevice *dev)
   fpi_ssm_start (ssm, activate_sm_complete);
 }
 
+static gboolean
+deferred_complete_deactivation (gpointer user_data)
+{
+  FpImageDevice *dev = FP_IMAGE_DEVICE (user_data);
+  FpiDeviceAes2550 *self = FPI_DEVICE_AES2550 (dev);
+
+  if (self->deactivating)
+    complete_deactivation (dev);
+
+  g_object_unref (dev);
+  return G_SOURCE_REMOVE;
+}
+
 static void
 dev_deactivate (FpImageDevice *dev)
 {
   FpiDeviceAes2550 *self = FPI_DEVICE_AES2550 (dev);
 
   self->deactivating = TRUE;
+
+  g_idle_add (deferred_complete_deactivation, g_object_ref (dev));
 }
 
 static void

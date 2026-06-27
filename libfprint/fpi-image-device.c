@@ -484,7 +484,15 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
   action = fpi_device_get_current_action (FP_DEVICE (self));
 
   g_return_if_fail (image != NULL);
-  g_return_if_fail (priv->state == FPI_IMAGE_DEVICE_STATE_CAPTURE);
+
+  /* AES2550/AES2810 race condition: capture_sm_complete may restart finger
+   * detection before the core transitions to CAPTURE state. When a stale
+   * image arrives in the wrong state, drop it gracefully instead of asserting. */
+  if (priv->state != FPI_IMAGE_DEVICE_STATE_CAPTURE)
+    {
+      fp_dbg ("Ignoring image capture in non-CAPTURE state, likely race");
+      return;
+    }
   g_return_if_fail (action == FPI_DEVICE_ACTION_ENROLL ||
                     action == FPI_DEVICE_ACTION_VERIFY ||
                     action == FPI_DEVICE_ACTION_IDENTIFY ||

@@ -4,6 +4,7 @@
 
 # LibFPrint
 
+mirror from: https://gitlab.freedesktop.org/libfprint/libfprint.git
 *LibFPrint is part of the **[FPrint][Website]** project.*
 
 <br/>
